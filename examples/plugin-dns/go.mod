@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/spf13/cobra v1.10.2
-	go.datum.net/datumctl v0.0.0
+	go.datum.net/datumctl v0.0.5
 )
 
 require (
