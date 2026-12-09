@@ -69,6 +69,7 @@ func logoutByEmail(email string) error {
 
 	for _, s := range sessions {
 		deleteKeyringEntry(s.UserKey)
+		deleteServiceAccountKeyFile(s.UserKey)
 	}
 
 	cfg.RemoveSessionsByEmail(email)
@@ -94,6 +95,7 @@ func logoutAll() error {
 
 	for _, s := range cfg.Sessions {
 		deleteKeyringEntry(s.UserKey)
+		deleteServiceAccountKeyFile(s.UserKey)
 	}
 
 	cfg.Sessions = nil
@@ -118,6 +120,14 @@ func deleteKeyringEntry(userKey string) {
 	}
 }
 
+// deleteServiceAccountKeyFile removes the private key file a service-account
+// login wrote for userKey. Sessions without one (user logins) are a no-op.
+func deleteServiceAccountKeyFile(userKey string) {
+	if err := authutil.RemoveServiceAccountKeyFile(userKey); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to delete service account key for %s: %v\n", userKey, err)
+	}
+}
+
 func cleanupLegacyKeyring() {
 	// Clean up known_users list and active_user key.
 	knownUsersJSON, err := keyring.Get(authutil.ServiceName, authutil.KnownUsersKey)
@@ -126,6 +136,7 @@ func cleanupLegacyKeyring() {
 		if err := json.Unmarshal([]byte(knownUsersJSON), &knownUsers); err == nil {
 			for _, uk := range knownUsers {
 				deleteKeyringEntry(uk)
+				deleteServiceAccountKeyFile(uk)
 			}
 		}
 	}
