@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"golang.org/x/oauth2"
+
+	"go.datum.net/datumctl/internal/version"
 )
 
 // corsHeaders must never appear on any proxy response, synthesized or
@@ -210,6 +212,40 @@ func TestPassthrough(t *testing.T) {
 	wantHost := parseURL(t, upstream.server.URL).Host
 	if got.host != wantHost {
 		t.Errorf("upstream Host = %q, want %q", got.host, wantHost)
+	}
+}
+
+func TestUserAgent(t *testing.T) {
+	tests := []struct {
+		name string
+		sent string
+		want string
+	}{
+		{name: "the caller's User-Agent passes through", sent: "example-client/1.2.3", want: "example-client/1.2.3"},
+		// An empty value stops Go's client from sending its default.
+		{name: "a caller that sends none is identified as datumctl", sent: "", want: version.UserAgent()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := newRecordingUpstream(t, nil)
+			proxy := newTestProxy(t, upstream.server.URL)
+
+			req, err := http.NewRequest(http.MethodGet, proxy.URL+"/apis/foo", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("User-Agent", tt.sent)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+
+			if got := upstream.last(t).header.Values("User-Agent"); len(got) != 1 || got[0] != tt.want {
+				t.Errorf("upstream User-Agent = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

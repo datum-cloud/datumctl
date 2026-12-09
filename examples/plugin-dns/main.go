@@ -54,6 +54,7 @@ func main() {
 				return err
 			}
 			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("User-Agent", plugin.UserAgent(m.Name, m.Version))
 
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {

@@ -16,6 +16,7 @@ import (
 
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/miloapi"
+	"go.datum.net/datumctl/internal/version"
 )
 
 const displayNameAnnotation = "kubernetes.io/display-name"
@@ -306,6 +307,7 @@ func fetchOrganization(
 		return resourcemanagerv1alpha1.Organization{}, err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", version.UserAgent())
 
 	rt := &oauth2.Transport{Source: tokenSource, Base: http.DefaultTransport}
 	resp, err := rt.RoundTrip(req)

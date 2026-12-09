@@ -19,6 +19,7 @@ import (
 	"go.datum.net/datumctl/internal/authutil"
 	"go.datum.net/datumctl/internal/datumconfig"
 	"go.datum.net/datumctl/internal/miloapi"
+	"go.datum.net/datumctl/internal/version"
 )
 
 const displayNameAnnotation = "kubernetes.io/display-name"
@@ -151,7 +152,7 @@ func newClient(host string, tokenSource oauth2.TokenSource) (client.Client, erro
 	}
 	cfg := &rest.Config{
 		Host:      host,
-		UserAgent: "datumctl",
+		UserAgent: version.UserAgent(),
 		WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
 			return &oauth2.Transport{
 				Source: tokenSource,

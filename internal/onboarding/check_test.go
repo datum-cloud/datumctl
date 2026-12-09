@@ -1,10 +1,17 @@
 package onboarding
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
+	"golang.org/x/oauth2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"go.datum.net/datumctl/internal/version"
 )
 
 func TestDerivePortalURL(t *testing.T) {
@@ -49,6 +56,23 @@ func TestOrganizationRequestURL(t *testing.T) {
 	want := "https://api.datum.net/apis/iam.miloapis.com/v1alpha1/users/user-abc/control-plane/apis/resourcemanager.miloapis.com/v1alpha1/organizations/chips-coding-tuzu8j"
 	if got != want {
 		t.Fatalf("organizationRequestURL = %q, want %q", got, want)
+	}
+}
+
+func TestFetchOrganizationSendsUserAgent(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("User-Agent")
+		io.WriteString(w, `{"metadata":{"name":"org-a"}}`)
+	}))
+	defer srv.Close()
+
+	tokens := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"})
+	if _, err := fetchOrganization(context.Background(), srv.URL, tokens, "user-abc", "org-a"); err != nil {
+		t.Fatalf("fetchOrganization: %v", err)
+	}
+	if got != version.UserAgent() {
+		t.Fatalf("User-Agent = %q, want %q", got, version.UserAgent())
 	}
 }
 

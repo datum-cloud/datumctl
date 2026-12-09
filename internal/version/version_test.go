@@ -1,7 +1,9 @@
 package version
 
 import (
+	"runtime"
 	"runtime/debug"
+	"strings"
 	"testing"
 
 	apimachineryversion "k8s.io/apimachinery/pkg/version"
@@ -151,4 +153,38 @@ func TestCompleteInfo(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
+}
+
+func TestUserAgent(t *testing.T) {
+	platform := " (" + runtime.GOOS + "/" + runtime.GOARCH + ")"
+	cases := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "release", version: "v0.23.3", want: "datumctl/v0.23.3"},
+		{name: "dirty pseudo-version", version: "v0.23.4-0.20261103201002-818025e9fe34+dev",
+			want: "datumctl/v0.23.4-0.20261103201002-818025e9fe34+dev"},
+		{name: "sha fallback", version: "v0.0.0+818025e9-dev", want: "datumctl/v0.0.0+818025e9-dev"},
+		{name: "placeholder", version: placeholder, want: "datumctl/dev"},
+		{name: "empty", version: "", want: "datumctl/dev"},
+		{name: "spaces and parentheses are dropped", version: "v1.2.3 (devel)", want: "datumctl/v1.2.3devel"},
+		{name: "nothing usable", version: "( )", want: "datumctl/dev"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := userAgent(tc.version); got != tc.want+platform {
+				t.Fatalf("userAgent(%q) = %q, want %q", tc.version, got, tc.want+platform)
+			}
+		})
+	}
+
+	// Whatever this binary resolved to, the result has the same shape.
+	product, comment, ok := strings.Cut(UserAgent(), " ")
+	if !ok || comment != strings.TrimPrefix(platform, " ") {
+		t.Fatalf("UserAgent() = %q, want one product token then %q", UserAgent(), platform)
+	}
+	if v := strings.TrimPrefix(product, "datumctl/"); v == product || v == "" || strings.ContainsAny(v, " ()/") {
+		t.Fatalf("UserAgent() = %q, want datumctl/<version>", UserAgent())
+	}
 }

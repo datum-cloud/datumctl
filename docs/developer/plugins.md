@@ -323,6 +323,8 @@ The SDK provides:
 
 - `plugin.Context()` — reads all `DATUM_*` env vars into a typed struct.
 - `plugin.Token()` — calls the credentials helper and returns a token string.
+- `plugin.UserAgent(name, version)` — returns the `User-Agent` to send on every
+  API request: `datumctl-<name>/<version> (<os>/<arch>)`.
 - `plugin.NewRootCmd(name, short)` — returns a pre-configured `*cobra.Command`
   with `--org`, `--project`, and `--output` flags wired to the injected context.
 - `plugin.ServeManifest(m)` — handles `--plugin-manifest` and exits before
@@ -330,8 +332,18 @@ The SDK provides:
 
 See `examples/plugin-dns/` for a working reference implementation.
 
+Send that `User-Agent` on every Datum Cloud API request. The activity log
+labels each change with the client that made it from this header alone, and
+recognizes `datumctl-<name>` as a datumctl plugin, so a request without it
+shows up as an unknown client:
+
+```go
+req.Header.Set("User-Agent", plugin.UserAgent(m.Name, m.Version))
+```
+
 Plugins written in other languages can implement the same contract manually —
-the protocol is just environment variables and a subprocess call.
+the protocol is just environment variables and a subprocess call. They should
+send the same `datumctl-<name>/<version> (<os>/<arch>)` User-Agent.
 
 ---
 

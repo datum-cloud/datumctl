@@ -22,6 +22,7 @@ import (
 
 	"go.datum.net/datumctl/internal/authutil"
 	"go.datum.net/datumctl/internal/datumconfig"
+	"go.datum.net/datumctl/internal/version"
 )
 
 //go:embed templates/*
@@ -158,7 +159,8 @@ func buildRESTConfig(ctx context.Context, opts *openAPIOptions) (*rest.Config, e
 	}
 
 	return &rest.Config{
-		Host: host,
+		Host:      host,
+		UserAgent: version.UserAgent(),
 		WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
 			return &oauth2.Transport{Source: tknSrc, Base: rt}
 		},

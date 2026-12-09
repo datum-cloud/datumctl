@@ -16,6 +16,7 @@ import (
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/miloapi"
 	"go.datum.net/datumctl/internal/onboarding"
+	"go.datum.net/datumctl/internal/version"
 	"golang.org/x/oauth2"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
@@ -490,7 +491,7 @@ func NewDatumFactory(ctx context.Context) (*DatumCloudFactory, error) {
 			// Return a broken config so the error surfaces at request time
 			// (e.g. "please run datumctl login") rather than crashing
 			// the process — which is especially important during shell completion.
-			return &rest.Config{Host: "http://localhost:0"}
+			return &rest.Config{Host: "http://localhost:0", UserAgent: version.UserAgent()}
 		}
 		return config
 	})
