@@ -16,6 +16,7 @@
 package version
 
 import (
+	"runtime"
 	"runtime/debug"
 	"strings"
 
@@ -51,6 +52,40 @@ func readBuildInfo() *debug.BuildInfo {
 // otherwise "v0.0.0+<sha>[-dev]".
 func Get() string {
 	return resolved
+}
+
+// UserAgent returns the User-Agent datumctl sends to the Datum Cloud API:
+// "datumctl/<version> (<os>/<arch>)". The Activity service labels each change
+// with its client from this header alone, so every control-plane request
+// must carry it.
+func UserAgent() string {
+	return userAgent(resolved)
+}
+
+func userAgent(v string) string {
+	return "datumctl/" + userAgentVersion(v) + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")"
+}
+
+// userAgentVersion makes v safe as a User-Agent product version: spaces and
+// parentheses would break the header's "product/version (comment)" grammar,
+// so only semver's own characters are kept. The placeholder and an empty
+// result become "dev".
+func userAgentVersion(v string) string {
+	if v == placeholder {
+		return "dev"
+	}
+	v = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '-', r == '+', r == '_':
+			return r
+		}
+		return -1
+	}, v)
+	if v == "" {
+		return "dev"
+	}
+	return v
 }
 
 // Info returns component-base's version info with GitVersion set to Get

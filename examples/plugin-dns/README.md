@@ -60,6 +60,14 @@ token, err := plugin.Token() // calls $DATUM_CREDENTIALS_HELPER auth get-token
 active, and omits it when `DATUM_SESSION` is empty. Call `Token()` immediately
 before each API request — tokens are short-lived.
 
+Set the plugin's `User-Agent` on every API request, so the activity log can
+show which plugin and version made a change:
+
+```go
+req.Header.Set("Authorization", "Bearer "+token)
+req.Header.Set("User-Agent", plugin.UserAgent(m.Name, m.Version)) // datumctl-dns/v0.1.0 (linux/amd64)
+```
+
 ### 5. Build and test locally
 
 ```sh

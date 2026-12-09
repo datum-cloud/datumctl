@@ -14,6 +14,7 @@ import (
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/keyring"
 	"go.datum.net/datumctl/internal/miloapi"
+	"go.datum.net/datumctl/internal/version"
 )
 
 const (
@@ -114,6 +115,43 @@ func TestToRESTConfig_SessionOverride(t *testing.T) {
 				t.Errorf("ServerName = %q, want %q", rc.ServerName, tt.wantServer)
 			}
 		})
+	}
+}
+
+// Every control-plane request must identify datumctl and its version.
+func TestToRESTConfig_UserAgent(t *testing.T) {
+	f := setupFactoryOverrideEnv(t)
+	rc, err := f.ConfigFlags.ToRESTConfig()
+	if err != nil {
+		t.Fatalf("ToRESTConfig: %v", err)
+	}
+	if rc.UserAgent != version.UserAgent() {
+		t.Errorf("UserAgent = %q, want %q", rc.UserAgent, version.UserAgent())
+	}
+}
+
+// With no session, the base config flags fall back to a placeholder config.
+// It must still carry the User-Agent rather than client-go's default.
+func TestToRESTConfig_UserAgentWithoutSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	keyring.MockInit()
+	t.Cleanup(datumconfig.ClearSessionOverride)
+
+	f, err := NewDatumFactory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewRestConfig(context.Background()); err == nil {
+		t.Fatal("NewRestConfig succeeded without a session; this test no longer covers the fallback")
+	}
+	rc, err := f.ConfigFlags.ConfigFlags.ToRESTConfig()
+	if err != nil {
+		t.Fatalf("ToRESTConfig: %v", err)
+	}
+	if rc.UserAgent != version.UserAgent() {
+		t.Errorf("UserAgent = %q, want %q", rc.UserAgent, version.UserAgent())
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	customerrors "go.datum.net/datumctl/internal/errors"
+	"go.datum.net/datumctl/internal/version"
 )
 
 // proxyErrorHeader marks responses synthesized by the proxy itself, so a
@@ -32,6 +33,12 @@ func rewriteTo(upstream *url.URL) func(*httputil.ProxyRequest) {
 		// overwriting also keeps stale tokens baked into client configs
 		// from half-working.
 		pr.Out.Header.Del("Authorization")
+		// A caller's User-Agent passes through. One that sends none is
+		// identified as datumctl; left unset, ReverseProxy would send no
+		// User-Agent at all.
+		if pr.Out.Header.Get("User-Agent") == "" {
+			pr.Out.Header.Set("User-Agent", version.UserAgent())
+		}
 		// No SetXForwarded: the upstream gains nothing from knowing
 		// about 127.0.0.1.
 	}

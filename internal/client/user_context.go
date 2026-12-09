@@ -14,6 +14,7 @@ import (
 	"go.datum.net/datumctl/internal/authutil"
 	"go.datum.net/datumctl/internal/datumconfig"
 	"go.datum.net/datumctl/internal/miloapi"
+	"go.datum.net/datumctl/internal/version"
 )
 
 // NewUserContextualClient creates a new controller-runtime client configured for the current user's context.
@@ -62,7 +63,7 @@ func NewRestConfig(ctx context.Context) (*rest.Config, error) {
 	// Create Kubernetes client configuration with scheme
 	config := &rest.Config{
 		Host:      userContextAPI,
-		UserAgent: "datumctl",
+		UserAgent: version.UserAgent(),
 		WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
 			return &oauth2.Transport{
 				Source: tknSrc,
