@@ -1,0 +1,258 @@
+// Package invitations implements `datumctl invitations`: list, accept and
+// decline invitations to join organizations.
+package invitations
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
+	"k8s.io/kubectl/pkg/util/templates"
+
+	customerrors "go.datum.net/datumctl/internal/errors"
+	"go.datum.net/datumctl/internal/orgsetup"
+	"go.datum.net/datumctl/internal/picker"
+)
+
+const (
+	rolesTimeout  = 90 * time.Second
+	rolesInterval = 500 * time.Millisecond
+)
+
+// api is what the commands need; tests swap in a fake.
+type api interface {
+	Account(ctx context.Context) (orgsetup.Account, error)
+	Invitations(ctx context.Context, email string, now time.Time) ([]orgsetup.Invitation, error)
+	RespondToInvitation(ctx context.Context, inv orgsetup.Invitation, accept bool) error
+	Memberships(ctx context.Context) ([]resourcemanagerv1alpha1.OrganizationMembership, error)
+	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
+	RecordTermsAcceptance(ctx context.Context, organization string) ([]orgsetup.Acceptance, error)
+}
+
+var newAPI = func(ctx context.Context) (api, error) {
+	return orgsetup.CurrentSession(ctx)
+}
+
+// Command returns `datumctl invitations`.
+func Command() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:     "invitations",
+		Aliases: []string{"invitation", "invites"},
+		Short:   "List and answer invitations to join organizations",
+		Long: templates.LongDesc(`
+			List the organizations you can join: invitations sent to your email
+			address, and organizations that let anyone at your email domain
+			join. Accept one to join that organization, or decline it.
+
+			Joining an organization that's already set up means you can use it
+			straight away, without setting up billing.`),
+		Example: templates.Examples(`
+			# List what you can join
+			datumctl invitations
+
+			# Join an organization
+			datumctl invitations accept org-abc12
+
+			# Decline an invitation
+			datumctl invitations decline org-abc12`),
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := newAPI(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return runList(cmd.Context(), a, cmd.OutOrStdout(), output)
+		},
+	}
+	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: json")
+	cmd.AddCommand(listCommand(), respondCommand(true), respondCommand(false))
+	return cmd
+}
+
+func listCommand() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the organizations you can join",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := newAPI(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return runList(cmd.Context(), a, cmd.OutOrStdout(), output)
+		},
+	}
+	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format: json")
+	return cmd
+}
+
+func respondCommand(accept bool) *cobra.Command {
+	var acceptTerms bool
+	use, short := "decline ORGANIZATION", "Decline an invitation to join an organization"
+	if accept {
+		use, short = "accept ORGANIZATION", "Join an organization you're invited to"
+	}
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Long: templates.LongDesc(short + `.
+
+			ORGANIZATION is the organization's ID from 'datumctl invitations', or
+			the invitation's name.`),
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := newAPI(cmd.Context())
+			if err != nil {
+				return err
+			}
+			r := responder{api: a, in: cmd.InOrStdin(), out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(),
+				interactive: picker.IsTerminal(), acceptTerms: acceptTerms}
+			if accept {
+				return r.accept(cmd.Context(), args[0])
+			}
+			return r.decline(cmd.Context(), args[0])
+		},
+	}
+	if accept {
+		cmd.Flags().BoolVar(&acceptTerms, "accept-terms", false,
+			"Agree to Datum's Terms of Service and Privacy Policy, needed to join your first organization. Agents: only after showing the person "+
+				orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
+	}
+	return cmd
+}
+
+func runList(ctx context.Context, a api, out io.Writer, output string) error {
+	if output != "" && output != "json" {
+		return customerrors.NewUserError(fmt.Sprintf("output format %q isn't supported here; use json", output))
+	}
+	invs, err := pending(ctx, a)
+	if err != nil {
+		return err
+	}
+	if output == "json" {
+		if invs == nil {
+			invs = []orgsetup.Invitation{}
+		}
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(invs)
+	}
+	if len(invs) == 0 {
+		fmt.Fprintln(out, "You have no invitations to join an organization.")
+		return nil
+	}
+	fmt.Fprintln(out, "You can join:")
+	for _, inv := range invs {
+		fmt.Fprintf(out, "  %s\n", inv.Describe())
+	}
+	fmt.Fprintln(out, "\nJoin one with 'datumctl invitations accept <organization>', or decline it with 'datumctl invitations decline <organization>'.")
+	return nil
+}
+
+func pending(ctx context.Context, a api) ([]orgsetup.Invitation, error) {
+	acct, err := a.Account(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if acct.Email == "" {
+		return nil, customerrors.NewUserErrorWithHint("We couldn't read your account yet.", "Try again in a moment.")
+	}
+	invs, err := a.Invitations(ctx, acct.Email, time.Now())
+	if err != nil {
+		return nil, customerrors.WrapUserErrorWithHint("We couldn't list your invitations.", "Try again in a moment.", err)
+	}
+	return invs, nil
+}
+
+type responder struct {
+	api         api
+	in          io.Reader
+	out, errOut io.Writer
+	interactive bool
+	acceptTerms bool
+}
+
+func (r responder) find(ctx context.Context, ref string) (orgsetup.Invitation, error) {
+	invs, err := pending(ctx, r.api)
+	if err != nil {
+		return orgsetup.Invitation{}, err
+	}
+	inv, ok := orgsetup.FindInvitation(invs, ref)
+	if !ok {
+		return orgsetup.Invitation{}, customerrors.NewUserErrorWithHint(
+			fmt.Sprintf("You have no pending invitation to %q.", ref),
+			"Run 'datumctl invitations' to see what you can join.")
+	}
+	return inv, nil
+}
+
+func (r responder) accept(ctx context.Context, ref string) error {
+	inv, err := r.find(ctx, ref)
+	if err != nil {
+		return err
+	}
+	memberships, err := r.api.Memberships(ctx)
+	if err != nil {
+		return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
+	}
+	// As in the portal, joining your first organization means agreeing to
+	// the terms.
+	firstOrg := len(memberships) == 0
+	if firstOrg && !r.acceptTerms {
+		if !r.interactive {
+			return customerrors.NewUserErrorWithHint(
+				"Joining your first organization means agreeing to Datum's terms.",
+				orgsetup.JoinTermsText+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+		}
+		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText, inv.OrganizationName)
+		line, _ := bufio.NewReader(r.in).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+			return customerrors.NewUserError("Not joined: you need to agree to the terms first.")
+		}
+	}
+
+	if err := r.api.RespondToInvitation(ctx, inv, true); err != nil {
+		return customerrors.WrapUserError("We couldn't accept the invitation: "+err.Error(), err)
+	}
+	if firstOrg || r.acceptTerms {
+		// The user accepts for themselves only: they don't own the
+		// organization they're joining.
+		if _, err := r.api.RecordTermsAcceptance(ctx, ""); err != nil {
+			fmt.Fprintf(r.errOut, "Warning: we couldn't record that you agreed to the terms: %v\n", err)
+		}
+	}
+
+	fmt.Fprintf(r.errOut, "Setting up your access to %s...\n", inv.Organization)
+	err = r.api.WaitForRoles(ctx, inv.Organization, rolesTimeout, rolesInterval)
+	switch {
+	case errors.Is(err, orgsetup.ErrRolesTimeout):
+		fmt.Fprintf(r.out, "✓ Joined %s (%s). Your access is still being set up; check in a minute with 'datumctl get organizations %s'.\n",
+			inv.OrganizationName, inv.Organization, inv.Organization)
+		return nil
+	case err != nil:
+		return err
+	}
+	fmt.Fprintf(r.out, "✓ Joined %s (%s). Switch to it with 'datumctl ctx use %s'.\n", inv.OrganizationName, inv.Organization, inv.Organization)
+	return nil
+}
+
+func (r responder) decline(ctx context.Context, ref string) error {
+	inv, err := r.find(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if err := r.api.RespondToInvitation(ctx, inv, false); err != nil {
+		return customerrors.WrapUserError("We couldn't decline the invitation: "+err.Error(), err)
+	}
+	fmt.Fprintf(r.out, "Declined the invitation to %s (%s).\n", inv.OrganizationName, inv.Organization)
+	return nil
+}

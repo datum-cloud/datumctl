@@ -1,9 +1,12 @@
 package login
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
@@ -14,6 +17,7 @@ import (
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/keyring"
 	"go.datum.net/datumctl/internal/onboarding"
+	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
 )
 
@@ -42,6 +46,10 @@ to choose the context without the prompt. Without a terminal and without
 either, login still signs you in but leaves the context unset; pick one
 afterwards with 'datumctl ctx use <org>/<project>'. Coding agents and other
 tools that run datumctl without a terminal can use either route.
+
+If you don't have an organization yet, login waits for Datum's quick
+security check on new accounts, then lists any organizations you can join
+and how to create your own with 'datumctl create organization'.
 
 By default, opens your browser for OAuth2 PKCE authentication. Use
 --no-browser on a machine without a browser (SSH, containers) to sign in
@@ -146,6 +154,14 @@ func runLogin(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	dir.WarnFailures(cmd.ErrOrStderr())
+
+	if len(dir.Orgs) == 0 && credentialsFile == "" {
+		if err := datumconfig.SaveV1Beta1(cfg); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+		return guideFirstOrganization(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(),
+			orgsetup.NewAPI(apiHostname, result.Subject, tknSrc), result.UserEmail, apiHostname)
+	}
 
 	if len(dir.Orgs) == 0 {
 		onboardingResult, err := onboarding.NoOrgsResult(apiHostname)
@@ -298,4 +314,49 @@ func deriveAuthHostname(apiHostname string) (string, error) {
 		return "auth." + rest, nil
 	}
 	return "", fmt.Errorf("cannot derive auth hostname from '%s'; expected api.* prefix", apiHostname)
+}
+
+// accountInterval is how often to re-read the account check, as the portal's
+// verifying page does.
+const accountInterval = 4 * time.Second
+
+// firstOrgAPI is what guideFirstOrganization needs; tests swap in a fake.
+type firstOrgAPI interface {
+	WaitForAccount(ctx context.Context, out io.Writer, timeout, interval time.Duration) (orgsetup.Account, error)
+	Invitations(ctx context.Context, email string, now time.Time) ([]orgsetup.Invitation, error)
+}
+
+// guideFirstOrganization handles a signed-in person with no organization:
+// it waits for the account check, then lists what they can join and how to
+// create their own, instead of sending them to the portal. Agents carry on
+// from its output.
+func guideFirstOrganization(ctx context.Context, out, errOut io.Writer, api firstOrgAPI, email, apiHostname string) error {
+	acct, err := api.WaitForAccount(ctx, errOut, orgsetup.AccountWaitTimeout, accountInterval)
+	if err != nil {
+		return err
+	}
+	if acct.Email != "" {
+		email = acct.Email
+	}
+
+	fmt.Fprintln(out, "You're signed in, but you don't have an organization yet.")
+	invs, err := api.Invitations(ctx, email, time.Now())
+	if err != nil {
+		fmt.Fprintf(errOut, "Warning: we couldn't check for invitations: %v\n", err)
+	}
+	if len(invs) > 0 {
+		fmt.Fprintln(out, "\nYou can join:")
+		for _, inv := range invs {
+			fmt.Fprintf(out, "  %s\n", inv.Describe())
+		}
+		fmt.Fprintln(out, "\nJoin one with 'datumctl invitations accept <organization>'. Or create your own:")
+	} else {
+		fmt.Fprintln(out, "\nCreate one:")
+	}
+	fmt.Fprintln(out, "  datumctl create organization \"<name>\" --contact-file contact.json")
+	fmt.Fprintln(out, "See 'datumctl create organization --help' for the contact details it needs.")
+	if portal, err := onboarding.DerivePortalURL(apiHostname); err == nil {
+		fmt.Fprintf(out, "You can also set up in the portal: %s\n", portal)
+	}
+	return nil
 }
