@@ -463,6 +463,11 @@ for a resource type and 'datumctl api-resources' to list available types.`
 	hideFlags(createCmd,
 		"allow-missing-template-keys", "kustomize", "template", "save-config",
 	)
+	createCmd.Example += `
+
+  # Create an organization (see 'datumctl create organization --help')
+  datumctl create organization "Acme Labs" --contact-file contact.json`
+	createCmd.AddCommand(create.NewCmdCreateOrganization(ioStreams))
 	createCmd.GroupID = "resource"
 	rootCmd.AddCommand(createCmd)
 

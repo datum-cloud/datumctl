@@ -150,9 +150,16 @@ session, run `datumctl logout <client_email>`.
 ## Account onboarding
 
 Before you can use datumctl against an organization, that organization must
-complete onboarding in the [Datum Cloud portal](https://cloud.datum.net). This
-includes finishing billing setup (contact information, billing account, and
-payment method).
+complete onboarding: contact information, a billing account, and a payment
+method.
+
+Create an organization from the terminal with `datumctl create organization`.
+It needs a contact name and email and a full postal address, and Datum sets up
+the organization's billing account from them. Creating your first
+organization means agreeing to Datum's Terms of Service and Privacy Policy, as
+in the portal: datumctl shows them and asks, or takes `--accept-terms`. Agents
+must show the person the terms and ask before passing it. Add a payment method
+in the [Datum Cloud portal](https://cloud.datum.net).
 
 Onboarding is checked **per organization**, based on your active context or
 `--organization` / `--project` flags. User-scoped discovery commands such as
