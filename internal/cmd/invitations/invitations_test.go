@@ -3,6 +3,7 @@ package invitations
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +17,25 @@ type fakeAPI struct {
 	invs        []orgsetup.Invitation
 	memberships []resourcemanagerv1alpha1.OrganizationMembership
 	rolesErr    error
+	// account is the account check's state; nil means approved.
+	account  *orgsetup.AccountState
+	termsErr error
 
+	calls     []string
 	responded []string
 	termsFor  []string
 }
 
+func init() {
+	accountTimeout, accountInterval = 20*time.Millisecond, time.Millisecond
+}
+
 func (f *fakeAPI) Account(context.Context) (orgsetup.Account, error) {
-	return orgsetup.Account{State: orgsetup.AccountApproved, Email: "alex@acme.example"}, nil
+	state := orgsetup.AccountApproved
+	if f.account != nil {
+		state = *f.account
+	}
+	return orgsetup.Account{State: state, Email: "alex@acme.example"}, nil
 }
 
 func (f *fakeAPI) Invitations(_ context.Context, email string, _ time.Time) ([]orgsetup.Invitation, error) {
@@ -37,6 +50,7 @@ func (f *fakeAPI) RespondToInvitation(_ context.Context, inv orgsetup.Invitation
 	if accept {
 		verb = "accept"
 	}
+	f.calls = append(f.calls, verb)
 	f.responded = append(f.responded, verb+":"+inv.Name)
 	return nil
 }
@@ -49,9 +63,10 @@ func (f *fakeAPI) WaitForRoles(context.Context, string, time.Duration, time.Dura
 	return f.rolesErr
 }
 
-func (f *fakeAPI) RecordTermsAcceptance(_ context.Context, org string) ([]orgsetup.Acceptance, error) {
-	f.termsFor = append(f.termsFor, org)
-	return nil, nil
+func (f *fakeAPI) RecordUserTermsAcceptance(context.Context) ([]orgsetup.Acceptance, error) {
+	f.calls = append(f.calls, "terms")
+	f.termsFor = append(f.termsFor, "me")
+	return nil, f.termsErr
 }
 
 var teamB = orgsetup.Invitation{Name: "inv-1", Namespace: "organization-org-b", Organization: "org-b", OrganizationName: "Team B", InvitedBy: "Sam"}
@@ -96,8 +111,8 @@ func TestAcceptFirstOrganization(t *testing.T) {
 	if err := r.accept(t.Context(), "org-b"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(a.responded, ",") != "accept:inv-1" || len(a.termsFor) != 1 || a.termsFor[0] != "" {
-		t.Errorf("responded %v, terms %v", a.responded, a.termsFor)
+	if strings.Join(a.calls, ",") != "terms,accept" || strings.Join(a.responded, ",") != "accept:inv-1" {
+		t.Errorf("calls %v, responded %v", a.calls, a.responded)
 	}
 	if !strings.Contains(out.String(), "Joined Team B (org-b)") || !strings.Contains(out.String(), "datumctl ctx use org-b") {
 		t.Errorf("out = %q", out.String())
@@ -137,5 +152,41 @@ func TestDecline(t *testing.T) {
 	}
 	if err := r.decline(t.Context(), "org-zzz"); err == nil || !strings.Contains(err.Error(), "no pending invitation") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAcceptStopsUnlessAccountApproved(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		state orgsetup.AccountState
+		want  string
+	}{
+		{"pending", orgsetup.AccountChecking, "taking longer than usual"},
+		{"rejected", orgsetup.AccountUnderReview, "under review"},
+		{"suspended", orgsetup.AccountSuspended, "suspended"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := tt.state
+			// Already a member elsewhere, so the terms don't stop it first.
+			a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, memberships: []resourcemanagerv1alpha1.OrganizationMembership{{}}, account: &state}
+			r, _, _ := newResponder(a, "", false, true)
+			if err := r.accept(t.Context(), "org-b"); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if len(a.calls) != 0 {
+				t.Fatalf("calls %v: joined or recorded terms for an account that isn't approved", a.calls)
+			}
+		})
+	}
+}
+
+func TestAcceptStopsWhenTermsNotRecorded(t *testing.T) {
+	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, termsErr: errors.New("boom")}
+	r, _, _ := newResponder(a, "", false, true)
+	if err := r.accept(t.Context(), "org-b"); err == nil || !strings.Contains(err.Error(), "Not joined") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(a.responded) != 0 {
+		t.Fatal("joined without recording the terms")
 	}
 }

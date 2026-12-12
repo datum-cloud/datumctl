@@ -26,14 +26,21 @@ const (
 	rolesInterval = 500 * time.Millisecond
 )
 
+// How long to wait for the account check, and how often to re-read it (as the
+// portal's verifying page does). Tests shorten them.
+var (
+	accountTimeout  = orgsetup.AccountWaitTimeout
+	accountInterval = 4 * time.Second
+)
+
 // api is what the commands need; tests swap in a fake.
 type api interface {
-	Account(ctx context.Context) (orgsetup.Account, error)
+	orgsetup.AccountReader
 	Invitations(ctx context.Context, email string, now time.Time) ([]orgsetup.Invitation, error)
 	RespondToInvitation(ctx context.Context, inv orgsetup.Invitation, accept bool) error
 	Memberships(ctx context.Context) ([]resourcemanagerv1alpha1.OrganizationMembership, error)
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
-	RecordTermsAcceptance(ctx context.Context, organization string) ([]orgsetup.Acceptance, error)
+	RecordUserTermsAcceptance(ctx context.Context) ([]orgsetup.Acceptance, error)
 }
 
 var newAPI = func(ctx context.Context) (api, error) {
@@ -53,7 +60,11 @@ func Command() *cobra.Command {
 			join. Accept one to join that organization, or decline it.
 
 			Joining an organization that's already set up means you can use it
-			straight away, without setting up billing.`),
+			straight away, without setting up billing.
+
+			As in the portal, new accounts get a quick security check before
+			they can join: accept waits for it, and stops if the account is
+			under review or suspended.`),
 		Example: templates.Examples(`
 			# List what you can join
 			datumctl invitations
@@ -163,10 +174,14 @@ func pending(ctx context.Context, a api) ([]orgsetup.Invitation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if acct.Email == "" {
+	return invitationsFor(ctx, a, acct.Email)
+}
+
+func invitationsFor(ctx context.Context, a api, email string) ([]orgsetup.Invitation, error) {
+	if email == "" {
 		return nil, customerrors.NewUserErrorWithHint("We couldn't read your account yet.", "Try again in a moment.")
 	}
-	invs, err := a.Invitations(ctx, acct.Email, time.Now())
+	invs, err := a.Invitations(ctx, email, time.Now())
 	if err != nil {
 		return nil, customerrors.WrapUserErrorWithHint("We couldn't list your invitations.", "Try again in a moment.", err)
 	}
@@ -181,8 +196,8 @@ type responder struct {
 	acceptTerms bool
 }
 
-func (r responder) find(ctx context.Context, ref string) (orgsetup.Invitation, error) {
-	invs, err := pending(ctx, r.api)
+func (r responder) find(ctx context.Context, email, ref string) (orgsetup.Invitation, error) {
+	invs, err := invitationsFor(ctx, r.api, email)
 	if err != nil {
 		return orgsetup.Invitation{}, err
 	}
@@ -196,7 +211,14 @@ func (r responder) find(ctx context.Context, ref string) (orgsetup.Invitation, e
 }
 
 func (r responder) accept(ctx context.Context, ref string) error {
-	inv, err := r.find(ctx, ref)
+	// The portal's verifying page sits in front of its join page too, and
+	// Milo doesn't stop anyone whose account is still being checked, under
+	// review or suspended from joining, so datumctl checks first.
+	acct, err := orgsetup.WaitForAccount(ctx, r.api, r.errOut, accountTimeout, accountInterval)
+	if err != nil {
+		return err
+	}
+	inv, err := r.find(ctx, acct.Email, ref)
 	if err != nil {
 		return err
 	}
@@ -220,15 +242,18 @@ func (r responder) accept(ctx context.Context, ref string) error {
 		}
 	}
 
+	if firstOrg || r.acceptTerms {
+		// Record the agreement before joining: once they're a member,
+		// datumctl never asks again. The person agrees for themselves
+		// only, since they don't own the organization they're joining.
+		if _, err := r.api.RecordUserTermsAcceptance(ctx); err != nil {
+			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't record that you agreed to the terms.",
+				"Try again in a moment.", err)
+		}
+	}
+
 	if err := r.api.RespondToInvitation(ctx, inv, true); err != nil {
 		return customerrors.WrapUserError("We couldn't accept the invitation: "+err.Error(), err)
-	}
-	if firstOrg || r.acceptTerms {
-		// The user accepts for themselves only: they don't own the
-		// organization they're joining.
-		if _, err := r.api.RecordTermsAcceptance(ctx, ""); err != nil {
-			fmt.Fprintf(r.errOut, "Warning: we couldn't record that you agreed to the terms: %v\n", err)
-		}
 	}
 
 	fmt.Fprintf(r.errOut, "Setting up your access to %s...\n", inv.Organization)
@@ -246,7 +271,11 @@ func (r responder) accept(ctx context.Context, ref string) error {
 }
 
 func (r responder) decline(ctx context.Context, ref string) error {
-	inv, err := r.find(ctx, ref)
+	acct, err := r.api.Account(ctx)
+	if err != nil {
+		return err
+	}
+	inv, err := r.find(ctx, acct.Email, ref)
 	if err != nil {
 		return err
 	}
