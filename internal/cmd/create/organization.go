@@ -11,13 +11,10 @@ import (
 
 	"github.com/spf13/cobra"
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
-	"golang.org/x/oauth2"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
 	"k8s.io/cli-runtime/pkg/printers"
 	"k8s.io/kubectl/pkg/util/templates"
 
-	"go.datum.net/datumctl/internal/authutil"
-	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/onboarding"
 	"go.datum.net/datumctl/internal/orgsetup"
@@ -27,6 +24,13 @@ import (
 const (
 	rolesTimeout  = 90 * time.Second
 	rolesInterval = 500 * time.Millisecond
+)
+
+// How long to wait for the account check, and how often to re-read it (as the
+// portal's verifying page does). Tests shorten them.
+var (
+	accountTimeout  = orgsetup.AccountWaitTimeout
+	accountInterval = 4 * time.Second
 )
 
 type organizationOptions struct {
@@ -62,8 +66,10 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			datumctl shows them and asks. Elsewhere pass --accept-terms. Agents
 			must show the person the terms and ask before passing it.
 
-			The command waits until you have access to the new organization,
-			then says what's left before it's ready to use.`),
+			New accounts get a quick security check first, as in the portal:
+			the command waits for it, and stops if the account is under review
+			or suspended. It then waits until you have access to the new
+			organization and says what's left before it's ready to use.`),
 		Example: templates.Examples(`
 			# Create an organization from flags
 			datumctl create organization "Acme Labs" \
@@ -87,11 +93,11 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			if len(args) == 1 {
 				displayName = args[0]
 			}
-			api, check, err := sessionAPI(cmd.Context())
+			session, err := orgsetup.CurrentSession(cmd.Context())
 			if err != nil {
 				return err
 			}
-			return o.run(cmd.Context(), api, check, displayName, ioStreams, picker.IsTerminal())
+			return o.run(cmd.Context(), session, session.CheckOrg, displayName, ioStreams, picker.IsTerminal())
 		},
 	}
 
@@ -116,39 +122,15 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 // statusChecker reports what's left before an organization is ready.
 type statusChecker func(ctx context.Context, orgID, displayName string) (onboarding.Result, error)
 
-// sessionAPI builds the API client and readiness check for the active session.
-func sessionAPI(ctx context.Context) (*orgsetup.API, statusChecker, error) {
-	userKey, session, err := authutil.GetUserKeyForCurrentSession()
-	if err != nil {
-		return nil, nil, customerrors.WrapUserErrorWithHint("You're not signed in.", "Run 'datumctl login' first.", err)
-	}
-	tknSrc, err := authutil.GetTokenSourceForUser(ctx, userKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	userID, err := authutil.GetUserIDFromTokenForUser(userKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	apiHostname := ""
-	if session != nil && session.Endpoint.Server != "" {
-		apiHostname = datumconfig.StripScheme(session.Endpoint.Server)
-	} else if apiHostname, err = authutil.GetAPIHostnameForUser(userKey); err != nil {
-		return nil, nil, err
-	}
-	check := func(ctx context.Context, orgID, displayName string) (onboarding.Result, error) {
-		return onboarding.CheckOrg(ctx, apiHostname, tknSrc, userID, orgID, displayName)
-	}
-	return orgsetup.NewAPI(apiHostname, userID, oauth2.ReuseTokenSource(nil, tknSrc)), check, nil
-}
-
 // organizationAPI is what run needs from orgsetup.API; tests swap in a fake.
 type organizationAPI interface {
 	Memberships(ctx context.Context) ([]resourcemanagerv1alpha1.OrganizationMembership, error)
 	CreateOrganization(ctx context.Context, displayName string, contact orgsetup.Contact, dryRun bool) (*resourcemanagerv1alpha1.Organization, error)
 	SaveCountry(ctx context.Context, country string) error
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
-	RecordTermsAcceptance(ctx context.Context, organization string) ([]orgsetup.Acceptance, error)
+	RecordUserTermsAcceptance(ctx context.Context) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string) ([]orgsetup.Acceptance, error)
+	orgsetup.AccountReader
 }
 
 func (o *organizationOptions) run(ctx context.Context, api organizationAPI, check statusChecker, displayName string, streams genericiooptions.IOStreams, interactive bool) error {
@@ -178,6 +160,15 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		displayName = contact.DisplayName()
 	}
 
+	if !o.dryRun {
+		// The portal keeps anyone whose account is still being checked,
+		// under review or suspended on its verifying page, and Milo
+		// doesn't stop them, so datumctl checks before every create.
+		if _, err := orgsetup.WaitForAccount(ctx, api, streams.ErrOut, accountTimeout, accountInterval); err != nil {
+			return err
+		}
+	}
+
 	memberships, err := api.Memberships(ctx)
 	if err != nil {
 		return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
@@ -197,6 +188,16 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 			return customerrors.NewUserError("No organization created: you need to agree to the terms first.")
 		}
 		agreed = true
+	}
+
+	if agreed && !o.dryRun {
+		// Record the person's own agreement first: once they're a member
+		// of an organization, datumctl never asks again.
+		if _, err := api.RecordUserTermsAcceptance(ctx); err != nil {
+			return customerrors.WrapUserErrorWithHint(
+				"No organization created: we couldn't record that you agreed to the terms.",
+				"Try again in a moment.", err)
+		}
 	}
 
 	org, err := api.CreateOrganization(ctx, displayName, contact, o.dryRun)
@@ -227,10 +228,12 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	}
 
 	if agreed {
+		// Agreeing on the organization's behalf needs its owner role.
+		retry := fmt.Sprintf("Run 'datumctl terms accept --organization %s --accept-terms' to record it", orgID)
 		if rolesErr != nil {
-			fmt.Fprintln(streams.ErrOut, "Warning: we couldn't record that you agreed to the terms on the organization's behalf, because your access isn't ready yet.")
-		} else if _, err := api.RecordTermsAcceptance(ctx, orgID); err != nil {
-			fmt.Fprintf(streams.ErrOut, "Warning: we couldn't record that you agreed to the terms: %v\n", err)
+			fmt.Fprintf(streams.ErrOut, "Warning: we haven't recorded that you agreed to the terms on the organization's behalf, because your access isn't ready yet. %s once it is.\n", retry)
+		} else if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID); err != nil {
+			fmt.Fprintf(streams.ErrOut, "Warning: we couldn't record that you agreed to the terms on the organization's behalf: %v\n%s.\n", err, retry)
 		}
 	}
 

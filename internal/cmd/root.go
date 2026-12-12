@@ -41,6 +41,7 @@ import (
 	"go.datum.net/datumctl/internal/cmd/login"
 	"go.datum.net/datumctl/internal/cmd/logout"
 	plugincmd "go.datum.net/datumctl/internal/cmd/plugin"
+	"go.datum.net/datumctl/internal/cmd/terms"
 	"go.datum.net/datumctl/internal/cmd/whoami"
 	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
@@ -300,6 +301,10 @@ are unaffected.`,
 	whoamiCmd := whoami.Command()
 	whoamiCmd.GroupID = "auth"
 	rootCmd.AddCommand(whoamiCmd)
+
+	termsCmd := terms.Command()
+	termsCmd.GroupID = "auth"
+	rootCmd.AddCommand(termsCmd)
 
 	ctxCmd := datumctx.Command()
 	ctxCmd.GroupID = "context"

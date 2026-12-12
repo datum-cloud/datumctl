@@ -27,19 +27,26 @@ func TestRecordTermsAcceptance(t *testing.T) {
 		`{"spec":{"version":"v1.0.0","expectedSubjectKinds":[{"apiGroup":"iam.miloapis.com","kind":"User"}]}}`)
 	f.on(http.MethodPost, agreements+"/documentacceptances", http.StatusCreated, `{}`)
 
-	got, err := api.RecordTermsAcceptance(t.Context(), "org-abc12")
+	got, err := api.RecordUserTermsAcceptance(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("recorded %v, want the terms for the org and the privacy policy for the user", got)
+	if len(got) != 1 || got[0].Document != "Privacy Policy" {
+		t.Fatalf("recorded %v, want only the privacy policy for the user", got)
+	}
+	got, err = api.RecordOrganizationTermsAcceptance(t.Context(), "org-abc12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Document != "Terms of Service" {
+		t.Fatalf("recorded %v, want only the terms for the organization", got)
 	}
 
 	posts := f.find(http.MethodPost, "/documentacceptances")
 	if len(posts) != 2 {
 		t.Fatalf("got %d acceptance creates", len(posts))
 	}
-	terms := posts[0].Body
+	terms := posts[1].Body
 	if name := terms["metadata"].(map[string]any)["name"]; name != acceptanceName("terms-of-service-v2-0-0",
 		subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: "org-abc12"}, testUser) {
 		t.Errorf("name = %v", name)
@@ -51,7 +58,7 @@ func TestRecordTermsAcceptance(t *testing.T) {
 		spec["signature"].(map[string]any)["type"] != "Checkbox" {
 		t.Errorf("spec = %v", spec)
 	}
-	if subject := posts[1].Body["spec"].(map[string]any)["subjectRef"].(map[string]any); subject["kind"] != "User" || subject["name"] != testUser {
+	if subject := posts[0].Body["spec"].(map[string]any)["subjectRef"].(map[string]any); subject["kind"] != "User" || subject["name"] != testUser {
 		t.Errorf("privacy subject = %v", subject)
 	}
 }
@@ -59,7 +66,7 @@ func TestRecordTermsAcceptance(t *testing.T) {
 func TestRecordTermsAcceptanceSkips(t *testing.T) {
 	t.Run("agreements API not served", func(t *testing.T) {
 		_, api := newFakeMilo(t)
-		got, err := api.RecordTermsAcceptance(t.Context(), "org-abc12")
+		got, err := api.RecordUserTermsAcceptance(t.Context())
 		if err != nil || got != nil {
 			t.Fatalf("got %v, %v", got, err)
 		}
@@ -73,20 +80,20 @@ func TestRecordTermsAcceptanceSkips(t *testing.T) {
 		f.on(http.MethodGet, agreements+"/documentrevisions/privacy-policy-v1-0-0", http.StatusOK,
 			`{"spec":{"version":"v1.0.0","expectedSubjectKinds":[{"apiGroup":"iam.miloapis.com","kind":"User"}]}}`)
 		f.on(http.MethodPost, agreements+"/documentacceptances", http.StatusConflict, `{"kind":"Status","reason":"AlreadyExists"}`)
-		got, err := api.RecordTermsAcceptance(t.Context(), "")
+		got, err := api.RecordUserTermsAcceptance(t.Context())
 		if err != nil || len(got) != 1 {
 			t.Fatalf("got %v, %v", got, err)
 		}
 	})
 
-	t.Run("no organization skips organization subjects", func(t *testing.T) {
+	t.Run("the user's acceptance skips organization documents", func(t *testing.T) {
 		f, api := newFakeMilo(t)
 		f.on(http.MethodGet, agreements+"/documents", http.StatusOK, `{"items":[
 		  {"metadata":{"name":"terms-of-service"},"spec":{"title":"Terms of Service","documentType":"TermsOfService","requiresAcceptance":true},
 		   "status":{"latestRevisionRef":{"name":"terms-of-service-v2-0-0","version":"v2.0.0"}}}]}`)
 		f.on(http.MethodGet, agreements+"/documentrevisions/terms-of-service-v2-0-0", http.StatusOK,
 			`{"spec":{"version":"v2.0.0","expectedSubjectKinds":[{"apiGroup":"resourcemanager.miloapis.com","kind":"Organization"}]}}`)
-		got, err := api.RecordTermsAcceptance(t.Context(), "")
+		got, err := api.RecordUserTermsAcceptance(t.Context())
 		if err != nil || len(got) != 0 || len(f.find(http.MethodPost, "/documentacceptances")) != 0 {
 			t.Fatalf("got %v, %v", got, err)
 		}

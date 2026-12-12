@@ -101,16 +101,26 @@ type Acceptance struct {
 	Subject  string
 }
 
-// RecordTermsAcceptance records that the signed-in user accepted the current
-// Terms of Service and Privacy Policy on their own behalf and, where a
-// revision expects it, for organization (skipped when organization is
-// empty). Accepting on an organization's behalf needs its owner role, so call
-// it once the role has been applied.
+// RecordUserTermsAcceptance records that the signed-in user accepted the
+// current Terms of Service and Privacy Policy on their own behalf. It needs
+// no organization, so record it before creating or joining one.
 //
 // It returns the acceptances it recorded, including ones that already
 // existed. It records nothing, without error, when the agreements API isn't
-// served or no document requires acceptance.
-func (a *API) RecordTermsAcceptance(ctx context.Context, organization string) ([]Acceptance, error) {
+// served or no document asks for a user's acceptance.
+func (a *API) RecordUserTermsAcceptance(ctx context.Context) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: userGroup, Kind: "User", Name: a.UserID})
+}
+
+// RecordOrganizationTermsAcceptance records that the signed-in user accepted
+// the current Terms of Service and Privacy Policy on organization's behalf,
+// where a document asks for an organization's acceptance. It needs the
+// organization's owner role, so call it once the role has been applied.
+func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization})
+}
+
+func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef) ([]Acceptance, error) {
 	var docs struct {
 		Items []document `json:"items"`
 	}
@@ -133,23 +143,25 @@ func (a *API) RecordTermsAcceptance(ctx context.Context, organization string) ([
 		if err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documentrevisions/"+url.PathEscape(revName)), "", nil, &rev); err != nil {
 			return recorded, fmt.Errorf("get agreement revision %s: %w", revName, err)
 		}
-		for _, kind := range rev.Spec.ExpectedSubjectKinds {
-			var subject subjectRef
-			switch {
-			case kind.APIGroup == userGroup && kind.Kind == "User":
-				subject = subjectRef{APIGroup: userGroup, Kind: "User", Name: a.UserID}
-			case kind.APIGroup == orgGroup && kind.Kind == "Organization" && organization != "":
-				subject = subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization}
-			default:
-				continue
-			}
-			if err := a.createAcceptance(ctx, revName, rev.Spec.Version, subject); err != nil {
-				return recorded, fmt.Errorf("record acceptance of %s: %w", doc.Spec.Title, err)
-			}
-			recorded = append(recorded, Acceptance{Document: doc.Spec.Title, Revision: revName, Subject: subject.Kind + "/" + subject.Name})
+		if !rev.expects(subject) {
+			continue
 		}
+		if err := a.createAcceptance(ctx, revName, rev.Spec.Version, subject); err != nil {
+			return recorded, fmt.Errorf("record acceptance of %s: %w", doc.Spec.Title, err)
+		}
+		recorded = append(recorded, Acceptance{Document: doc.Spec.Title, Revision: revName, Subject: subject.Kind + "/" + subject.Name})
 	}
 	return recorded, nil
+}
+
+// expects reports whether the revision asks for subject's kind to accept it.
+func (r documentRevision) expects(subject subjectRef) bool {
+	for _, kind := range r.Spec.ExpectedSubjectKinds {
+		if kind.APIGroup == subject.APIGroup && kind.Kind == subject.Kind {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *API) createAcceptance(ctx context.Context, revision, revisionVersion string, subject subjectRef) error {
