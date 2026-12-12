@@ -31,6 +31,13 @@ commands directly.
   `--organization` / `--project` flags.
 - Prefer `-o json` or `-o yaml` when another tool or agent needs structured
   output.
+- `datumctl create organization` sets up a new organization. Before a
+  person's first organization it needs `--accept-terms`: show the person
+  Datum's Terms of Service and Privacy Policy and ask before passing it.
+  If the account is under review or suspended, tell the person and stop.
+- If create organization warns it couldn't record the organization's
+  agreement, run the `datumctl terms accept --organization <org>
+  --accept-terms` command it prints. The person has already agreed.
 
 ## Safe starting points
 
