@@ -38,6 +38,7 @@ import (
 	"go.datum.net/datumctl/internal/cmd/create"
 	datumctx "go.datum.net/datumctl/internal/cmd/ctx"
 	"go.datum.net/datumctl/internal/cmd/docs"
+	"go.datum.net/datumctl/internal/cmd/invitations"
 	"go.datum.net/datumctl/internal/cmd/login"
 	"go.datum.net/datumctl/internal/cmd/logout"
 	plugincmd "go.datum.net/datumctl/internal/cmd/plugin"
@@ -309,6 +310,10 @@ are unaffected.`,
 	ctxCmd := datumctx.Command()
 	ctxCmd.GroupID = "context"
 	rootCmd.AddCommand(ctxCmd)
+
+	invitationsCmd := invitations.Command()
+	invitationsCmd.GroupID = "context"
+	rootCmd.AddCommand(invitationsCmd)
 
 	autoUpdateCmd := autoupdatecmd.Command()
 	autoUpdateCmd.GroupID = "other"

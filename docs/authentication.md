@@ -153,6 +153,13 @@ Before you can use datumctl against an organization, that organization must
 complete onboarding: contact information, a billing account, and a payment
 method.
 
+If you sign in with no organization, `datumctl login` waits for Datum's quick
+security check on new accounts (and stops if the account is under review or
+suspended), then lists the organizations you can join and how to create one.
+`datumctl invitations` lists invitations sent to your email address and
+organizations your email domain lets you join; `datumctl invitations accept
+<organization>` joins one.
+
 Create an organization from the terminal with `datumctl create organization`.
 It needs a contact name and email and a full postal address, and Datum sets up
 the organization's billing account from them. Creating your first

@@ -24,6 +24,12 @@ var TermsText = fmt.Sprintf(
 	"By continuing, you agree to Datum's Terms of Service (%s) and Privacy Policy (%s), and to receive periodic emails with updates.",
 	TermsOfServiceURL, PrivacyPolicyURL)
 
+// JoinTermsText is the portal's agreement on its "Join your team on Datum"
+// page, with the links written out.
+var JoinTermsText = fmt.Sprintf(
+	"By joining, you agree to Datum's Terms of Service (%s) and Privacy Policy (%s).",
+	TermsOfServiceURL, PrivacyPolicyURL)
+
 // countryAnnotation is where the portal saves the person's country on their
 // User.
 const countryAnnotation = "profile/country"
