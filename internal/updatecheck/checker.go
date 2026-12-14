@@ -45,8 +45,10 @@ type Checker struct {
 }
 
 // New constructs a Checker for the given current version (e.g. "v0.13.2").
-// If currentVersion is empty, "unknown", or not a vX.Y.Z-style string the
-// checker is disabled and Start/Wait become no-ops.
+// If currentVersion is empty, "unknown", not a vX.Y.Z-style string, or a
+// development build (a Go pseudo-version such as the v0.0.0-<timestamp>-<sha>
+// a nix build of an untagged commit produces) the checker is disabled and
+// Start/Wait become no-ops.
 func New(currentVersion string) *Checker {
 	c := &Checker{
 		current:   currentVersion,
@@ -138,7 +140,7 @@ func formatWarning(current, latest string) string {
 }
 
 // shouldSkip returns true when the current binary version indicates a
-// development build and the check should be a no-op.
+// development build or an unknown version and the check should be a no-op.
 func shouldSkip(v string) bool {
 	if v == "" || v == "unknown" {
 		return true
@@ -146,7 +148,7 @@ func shouldSkip(v string) bool {
 	if !strings.HasPrefix(v, "v") {
 		return true
 	}
-	return false
+	return isDevBuild(v)
 }
 
 // SkipFromEnvironment returns true when the update check should be skipped

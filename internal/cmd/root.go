@@ -38,9 +38,11 @@ import (
 	"go.datum.net/datumctl/internal/cmd/create"
 	datumctx "go.datum.net/datumctl/internal/cmd/ctx"
 	"go.datum.net/datumctl/internal/cmd/docs"
+	"go.datum.net/datumctl/internal/cmd/invitations"
 	"go.datum.net/datumctl/internal/cmd/login"
 	"go.datum.net/datumctl/internal/cmd/logout"
 	plugincmd "go.datum.net/datumctl/internal/cmd/plugin"
+	"go.datum.net/datumctl/internal/cmd/terms"
 	"go.datum.net/datumctl/internal/cmd/whoami"
 	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
@@ -301,9 +303,17 @@ are unaffected.`,
 	whoamiCmd.GroupID = "auth"
 	rootCmd.AddCommand(whoamiCmd)
 
+	termsCmd := terms.Command()
+	termsCmd.GroupID = "auth"
+	rootCmd.AddCommand(termsCmd)
+
 	ctxCmd := datumctx.Command()
 	ctxCmd.GroupID = "context"
 	rootCmd.AddCommand(ctxCmd)
+
+	invitationsCmd := invitations.Command()
+	invitationsCmd.GroupID = "context"
+	rootCmd.AddCommand(invitationsCmd)
 
 	autoUpdateCmd := autoupdatecmd.Command()
 	autoUpdateCmd.GroupID = "other"
@@ -463,6 +473,11 @@ for a resource type and 'datumctl api-resources' to list available types.`
 	hideFlags(createCmd,
 		"allow-missing-template-keys", "kustomize", "template", "save-config",
 	)
+	createCmd.Example += `
+
+  # Create an organization (see 'datumctl create organization --help')
+  datumctl create organization "Acme Labs" --contact-file contact.json`
+	createCmd.AddCommand(create.NewCmdCreateOrganization(ioStreams))
 	createCmd.GroupID = "resource"
 	rootCmd.AddCommand(createCmd)
 
