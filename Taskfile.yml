@@ -17,7 +17,9 @@ tasks:
   nix-update-hash:
     desc: Automatically update the vendorHash in flake.nix after Go dependency changes
     cmds:
-      - go run scripts/update-nix-hash.go
+      # nix-update rebuilds the vendored modules, reads the real hash and
+      # writes it back. --inputs-from . uses the nixpkgs pinned in flake.lock.
+      - nix run --inputs-from . nixpkgs#nix-update -- --flake --version=skip default
 
   nix-build:
     desc: Build the project with Nix
