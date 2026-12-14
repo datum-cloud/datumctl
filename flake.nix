@@ -78,7 +78,7 @@
             # Hash of Go module dependencies.
             # Update this after changing go.mod/go.sum:
             #   task nix-update-hash
-            vendorHash = "sha256-XAPYuVG3jKy/pDi4Vne7HoEHQlzLH9c5yHgITAf6yys=";
+            vendorHash = "sha256-31LraGMMdMVMWElmFS+WYumPJs7xJAsOkLzPf333Hwg=";
 
             env.CGO_ENABLED = 0;
 
