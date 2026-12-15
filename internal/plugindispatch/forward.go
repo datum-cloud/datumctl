@@ -448,8 +448,14 @@ func ForwardHelp(pluginsDir string, root *cobra.Command) error {
 	}
 	name := args[0]
 
+	// Everything after a bare "--" belongs to the plugin's command (as in
+	// splitSessionFlag), so a "-h" there, such as pg_isready's host flag in
+	// "datumctl compute exec x -- pg_isready -h host", is not a help request.
 	hasHelp := false
 	for _, a := range args[1:] {
+		if a == "--" {
+			break
+		}
 		if a == "--help" || a == "-h" {
 			hasHelp = true
 			break
