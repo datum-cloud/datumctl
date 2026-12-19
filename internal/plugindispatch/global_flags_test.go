@@ -301,3 +301,40 @@ func TestForwardHelp_globalFlagsBeforePluginName(t *testing.T) {
 		t.Fatalf("ForwardHelp: want the untrusted-plugin error (plugin name resolved behind --project), got %v", err)
 	}
 }
+
+// A -h or --help after a bare "--" belongs to the command the plugin runs (for
+// example pg_isready's host flag), so ForwardHelp must leave the line to
+// normal dispatch. One before "--" is still a help request. The untrusted PATH
+// plugin returns an error instead of exec'ing, which shows whether help was
+// forwarded.
+func TestForwardHelp_stopsAtDoubleDash(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		forward bool
+	}{
+		{"-h after --", []string{"myext", "exec", "x", "--", "pg_isready", "-h", "host"}, false},
+		{"--help after --", []string{"myext", "exec", "x", "--", "cmd", "--help"}, false},
+		{"-h before --", []string{"myext", "exec", "-h", "--", "cmd"}, true},
+		{"-h on both sides of --", []string{"myext", "-h", "--", "-h"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pathDir := t.TempDir()
+			managedDir := t.TempDir()
+			writeFakeBinary(t, pathDir, "datumctl-myext")
+			t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("DATUMCTL_TRUSTED_PLUGINS", "")
+			setArgs(t, tc.args...)
+
+			err := ForwardHelp(managedDir, buildMinimalCobraTree())
+			if tc.forward {
+				if err == nil || !strings.Contains(err.Error(), "has not been trusted") {
+					t.Fatalf("ForwardHelp: want the untrusted-plugin error (help forwarded), got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ForwardHelp: want nil (not a help request), got %v", err)
+			}
+		})
+	}
+}
