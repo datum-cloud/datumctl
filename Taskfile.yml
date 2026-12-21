@@ -7,12 +7,9 @@ tasks:
       - task --list
 
   build:
-    desc: Build datumctl locally with go (Go stamps a pseudo-version such as v0.23.4-0.<date>-<sha> after the last tag)
-    vars:
-      GIT_COMMIT:
-        sh: git rev-parse HEAD
+    desc: Build datumctl locally with go, embedding a pseudo-version such as v0.25.1-0.<date>-<sha> after the last tag
     cmds:
-      - go build -ldflags "-X k8s.io/component-base/version.gitCommit={{.GIT_COMMIT}}" -o datumctl .
+      - go build -ldflags "$(./scripts/dev-ldflags.sh)" -o datumctl .
 
   nix-update-hash:
     desc: Automatically update the vendorHash in flake.nix after Go dependency changes
@@ -27,7 +24,7 @@ tasks:
       # `nix build` only sees files git knows about (even untracked ones must be
       # staged), so write `git describe` to a VERSION file and stage it with
       # intent-to-add; flake.nix reads it to embed the same pseudo-version
-      # `go build` would. --dirty is captured before VERSION exists, since
+      # `task build` embeds. --dirty is captured before VERSION exists, since
       # staging it makes nix see the tree as dirty. Cleaned up afterwards so
       # it's never actually committed.
       - defer: git reset -- VERSION && rm -f VERSION

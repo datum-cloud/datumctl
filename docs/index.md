@@ -112,7 +112,7 @@ If you prefer, you can build `datumctl` from source:
     ```
 3.  **Build the binary:**
     ```
-    go build -o datumctl .
+    go build -ldflags "$(./scripts/dev-ldflags.sh)" -o datumctl .
     ```
 4.  **Install:** Move the resulting `datumctl` binary to a directory in your
     `PATH` as described in the pre-built binaries section.

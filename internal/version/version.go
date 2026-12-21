@@ -1,13 +1,17 @@
 // Package version resolves datumctl's own version string.
 //
 // Release, nix, and goreleaser builds inject a version into
-// k8s.io/component-base/version via ldflags. Any other build (go build,
-// go run, go install …@main) gets no ldflags, but the Go toolchain stamps
-// a module pseudo-version derived from the nearest tag into the binary
-// (e.g. "v0.23.4-0.20261103201002-818025e9fe34"). That pseudo-version is
-// what Get returns in that case: it is based on the last release, carries
+// k8s.io/component-base/version via ldflags. `task build` and
+// scripts/dev-ldflags.sh do the same for local development builds, deriving
+// a Go pseudo-version from `git describe` (e.g.
+// "v0.25.1-0.20261219195900-e46654463b0e"). Builds from a published module
+// (go install …@main) carry the Go module pseudo-version the toolchain stamps
+// into the binary. That pseudo-version is based on the last release, carries
 // the commit, and sorts after that release and before the next one, so it
 // can never be mistaken for a release.
+//
+// A bare `go build` with no ldflags only records the commit, so it falls back
+// to "v0.0.0+<sha>[-dev]".
 //
 // component-base can't carry that string itself: its SetDynamicVersion
 // rejects any version whose major/minor/patch differ from the compiled-in
@@ -167,7 +171,7 @@ func resolve(ldflagsVersion string, info *debug.BuildInfo) string {
 
 // moduleVersion returns the main module version the Go toolchain stamped
 // into the binary, with Go's "+dirty" marker rewritten to "+dev". It
-// reports false for "(devel)", which Go uses when there's no VCS info.
+// reports false for "(devel)", which Go uses for local main-module builds.
 func moduleVersion(info *debug.BuildInfo) (string, bool) {
 	v := info.Main.Version
 	if v == "" || v == "(devel)" {

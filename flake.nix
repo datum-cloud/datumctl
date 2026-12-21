@@ -27,7 +27,7 @@
         # Staging that file makes nix see every tree as dirty, so when it
         # exists its "-dirty" suffix decides dirtiness instead.
         #
-        # From those this builds the same version a plain `go build` stamps:
+        # From those this builds the same pseudo-version `task build` embeds:
         #   at a tag:        v0.23.3
         #   after a tag:     v0.23.4-0.20261103201002-818025e9fe34
         #   no VERSION file: v0.0.0-20261103201002-818025e9fe34
