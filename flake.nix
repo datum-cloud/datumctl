@@ -27,13 +27,18 @@
         # Staging that file makes nix see every tree as dirty, so when it
         # exists its "-dirty" suffix decides dirtiness instead.
         #
-        # From those this builds the same pseudo-version `task build` embeds:
+        # From those this builds the same pseudo-version a plain `go build`
+        # stamps:
         #   at a tag:        v0.23.3
         #   after a tag:     v0.23.4-0.20261103201002-818025e9fe34
         #   no VERSION file: v0.0.0-20261103201002-818025e9fe34
         # i.e. a Go pseudo-version, which sorts after the last release and
         # before the next, so it can't be mistaken for a release. A dirty
         # tree appends "+dev".
+        #
+        # A plain `nix build` has no VERSION file because flakes strip .git,
+        # so it cannot know the nearest tag and falls back to the all-zero
+        # base. `task nix-build` stages VERSION to get the tagged form.
         lib = pkgs.lib;
         hasVersionFile = builtins.pathExists ./VERSION;
         describeRaw = if hasVersionFile then lib.trim (builtins.readFile ./VERSION) else "";
@@ -64,7 +69,9 @@
 
         gitVersion =
           if rev == "" then "v0.0.0"
-          else pseudoVersion + lib.optionalString dirty "+dev";
+          else lib.warnIf (!hasVersionFile)
+            "datumctl: no VERSION file, so the build cannot name the nearest git tag; run `task nix-build` for a tagged version"
+            (pseudoVersion + lib.optionalString dirty "+dev");
 
       in
       {

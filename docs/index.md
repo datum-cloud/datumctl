@@ -86,12 +86,12 @@ nix run
 # Start shell with all dependencies available
 nix develop --command zsh
 
-# Build locally
-nix build
+# Build locally with a version derived from the nearest git tag
+nix develop --command task nix-build
 
 # ...or for specific platform
-nix build .#packages.x86_64-linux.default
-nix build .#packages.aarch64-linux.default
+nix develop --command task nix-build -- .#packages.x86_64-linux.default
+nix develop --command task nix-build -- .#packages.aarch64-linux.default
 ```
 
 You can, however, incorporate it into your home-manager build or other
@@ -112,7 +112,7 @@ If you prefer, you can build `datumctl` from source:
     ```
 3.  **Build the binary:**
     ```
-    go build -ldflags "$(./scripts/dev-ldflags.sh)" -o datumctl .
+    go build -o datumctl .
     ```
 4.  **Install:** Move the resulting `datumctl` binary to a directory in your
     `PATH` as described in the pre-built binaries section.
