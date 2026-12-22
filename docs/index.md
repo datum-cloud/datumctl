@@ -94,6 +94,13 @@ nix develop --command task nix-build -- .#packages.x86_64-linux.default
 nix develop --command task nix-build -- .#packages.aarch64-linux.default
 ```
 
+> [!NOTE]
+> A plain `nix run` or `nix build` reports an all-zero version because the
+> flake cannot read the nearest Git tag during evaluation. Use `task nix-build`
+> for a local build that identifies the release it is based on. Remote flake
+> builds, such as `github:datum-cloud/datumctl`, cannot recover release
+> metadata either; use GitHub Releases or Homebrew for a tagged version.
+
 You can, however, incorporate it into your home-manager build or other
 flake so that it's always available in your profile.
 

@@ -36,9 +36,11 @@
         # before the next, so it can't be mistaken for a release. A dirty
         # tree appends "+dev".
         #
-        # A plain `nix build` has no VERSION file because flakes strip .git,
-        # so it cannot know the nearest tag and falls back to the all-zero
-        # base. `task nix-build` stages VERSION to get the tagged form.
+        # A plain Nix build cannot read tag history during evaluation, even
+        # when the source copy includes .git, so without VERSION it falls back
+        # to the all-zero base. `task nix-build` stages VERSION and gets the
+        # tagged form. Remote flakes cannot stage it, so they always use the
+        # all-zero base.
         lib = pkgs.lib;
         hasVersionFile = builtins.pathExists ./VERSION;
         describeRaw = if hasVersionFile then lib.trim (builtins.readFile ./VERSION) else "";
@@ -69,9 +71,7 @@
 
         gitVersion =
           if rev == "" then "v0.0.0"
-          else lib.warnIf (!hasVersionFile)
-            "datumctl: no VERSION file, so the build cannot name the nearest git tag; run `task nix-build` for a tagged version"
-            (pseudoVersion + lib.optionalString dirty "+dev");
+          else pseudoVersion + lib.optionalString dirty "+dev";
 
       in
       {
