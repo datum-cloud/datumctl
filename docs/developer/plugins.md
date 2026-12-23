@@ -48,6 +48,24 @@ Unmanaged plugins trigger a one-time warning:
 warning: 'datumctl-compute' is not a managed plugin and has not been verified.
 ```
 
+### Commands shown under another plugin's name
+
+datumctl holds a short table of routes, each showing one plugin's command under
+another command's name. Today there is one: `datumctl iam access-rule ...` runs
+the `network` plugin's `access-rule ...`, so a project's issuers and the network
+access rules that use them sit under one `datumctl iam`. Plugins can't declare
+routes, so no plugin can take another's command.
+
+- A route matches only the first word after its parent, once datumctl's own
+  flags (`--project`, `--organization`, `--session`) are read; an unknown flag
+  between them is left for the parent's plugin.
+- It runs only the managed plugin, never one found on `PATH`, and says how to
+  install it when it's missing, or to upgrade it when a route names a minimum
+  version.
+- `datumctl iam --help`, and a bare `datumctl iam`, end with an "Also under iam"
+  list; completing the word after `iam` offers the routed commands too.
+- `datumctl network access-rule ...` keeps working unchanged.
+
 ---
 
 ## Directory layout
