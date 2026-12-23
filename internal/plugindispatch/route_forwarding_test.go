@@ -1,6 +1,7 @@
 package plugindispatch
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 
 const (
 	forwardingChildEnv = "DATUMCTL_TEST_FORWARDING_DIR"
+	routeMinVersionEnv = "DATUMCTL_TEST_ROUTE_MIN_VERSION"
 	fellThrough        = "left to the root command"
 )
 
@@ -49,8 +51,14 @@ func modify(t *testing.T, dir, name string) {
 // process, since they replace or exit the process they run in.
 func forward(t *testing.T, pluginsDir string, args ...string) string {
 	t.Helper()
+	return forwardWithEnv(t, pluginsDir, nil, args...)
+}
+
+// forwardWithEnv is forward with extra environment for the child.
+func forwardWithEnv(t *testing.T, pluginsDir string, env []string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestForwardingChild$", "--"}, args...)...)
-	cmd.Env = append(os.Environ(), forwardingChildEnv+"="+pluginsDir)
+	cmd.Env = append(append(os.Environ(), forwardingChildEnv+"="+pluginsDir), env...)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
@@ -72,9 +80,15 @@ func TestForwardingChild(t *testing.T) {
 	if root.PersistentFlags().Lookup("project") == nil {
 		factory.AddFlags(root.PersistentFlags())
 	}
+	if root.PersistentFlags().Lookup("error-format") == nil {
+		root.PersistentFlags().String("error-format", customerrors.FormatHuman, "")
+	}
+	if v := os.Getenv(routeMinVersionEnv); v != "" {
+		commandRoutes[0].minVersion = v
+	}
 	// As in root.go: an error from the first two is a warning, and only a user
-	// error from ForwardPlugin ends the command. After any other, the root
-	// command runs, and would run the parent's plugin.
+	// error from ForwardPlugin ends the command, in the --error-format asked for.
+	// After any other, the root command runs, and would run the parent's plugin.
 	if err := ForwardCompletion(dir, root, factory); err != nil {
 		_, _ = os.Stderr.WriteString("warning: " + err.Error() + "\n")
 	}
@@ -83,7 +97,7 @@ func TestForwardingChild(t *testing.T) {
 	}
 	if err := ForwardPlugin(dir, root, factory); err != nil {
 		if _, ok := customerrors.IsUserError(err); ok {
-			_, _ = os.Stderr.WriteString("error: " + err.Error() + "\n")
+			customerrors.Format(os.Stderr, err, root.PersistentFlags().Lookup("error-format").Value.String(), 0)
 			os.Exit(1)
 		}
 	}
@@ -245,5 +259,78 @@ func TestForwardRoute_needsOnlyTheOwner(t *testing.T) {
 		if strings.Count(got, "datumctl plugin install network") != 1 {
 			t.Errorf("%v without network installed: got %q, want the install command once", args, got)
 		}
+	}
+}
+
+func TestForwardRoute_refusalsFollowErrorFormat(t *testing.T) {
+	uninstall := func(t *testing.T, dir string) {
+		if err := os.Remove(filepath.Join(dir, "network")); err != nil {
+			t.Fatal(err)
+		}
+		m, err := pluginstore.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(m.Plugins, "network")
+		writeManifest(t, dir, m)
+	}
+	unrecord := func(t *testing.T, dir string) {
+		m, err := pluginstore.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Plugins["network"].SHA256 = ""
+		writeManifest(t, dir, m)
+	}
+	for _, tc := range []struct {
+		name          string
+		setup         func(t *testing.T, dir string)
+		env           []string
+		message, hint string
+	}{
+		{"no network plugin", uninstall, nil, "isn't installed", "Install it with: datumctl plugin install network"},
+		{"a changed network plugin", func(t *testing.T, dir string) { modify(t, dir, "network") }, nil,
+			"modified since install", ""},
+		{"no recorded digest", unrecord, nil, "recorded digest", "Reinstall it with: datumctl plugin install network"},
+		{"a network plugin too old", nil, []string{routeMinVersionEnv + "=v2.0.0"}, "v2.0.0 or later, and v1.0.0 is installed",
+			"Upgrade it with: datumctl plugin upgrade network"},
+	} {
+		for _, args := range [][]string{
+			{"--error-format", "json", "iam", "access-rule", "list"},
+			{"iam", "--error-format=json", "access-rule", "list"},
+		} {
+			t.Run(tc.name+" "+strings.Join(args[:2], " "), func(t *testing.T) {
+				dir := installScripts(t, "iam", "network")
+				if tc.setup != nil {
+					tc.setup(t, dir)
+				}
+				got := forwardWithEnv(t, dir, tc.env, args...)
+				var env struct {
+					Error struct {
+						Message string `json:"message"`
+						Hint    string `json:"hint"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(got), &env); err != nil {
+					t.Fatalf("got %q, not one JSON error: %v", got, err)
+				}
+				if !strings.Contains(env.Error.Message, tc.message) || env.Error.Hint != tc.hint {
+					t.Errorf("got message %q and hint %q, want %q and %q", env.Error.Message, env.Error.Hint, tc.message, tc.hint)
+				}
+			})
+		}
+	}
+}
+
+func TestForwardRoute_rejectedFlagFollowsErrorFormat(t *testing.T) {
+	dir := installScripts(t, "iam", "network")
+	got := forward(t, dir, "iam", "--platform-wide=maybe", "--error-format=json", "access-rule", "list")
+	var env struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(got), &env); err != nil || !strings.Contains(env.Error.Message, "invalid syntax") {
+		t.Errorf("got %q, want one JSON error naming the rejected value", got)
 	}
 }

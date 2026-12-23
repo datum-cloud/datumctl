@@ -69,15 +69,15 @@ func routedPluginPath(pluginsDir string, r commandRoute) (string, error) {
 	install := fmt.Sprintf("datumctl plugin install %s", r.plugin)
 	path, managed, err := FindPlugin(r.plugin, pluginsDir)
 	if err != nil || !managed {
-		return "", customerrors.NewUserError(fmt.Sprintf(
-			"'datumctl %s %s' comes from the %s plugin, which isn't installed. Install it with: %s",
-			r.parent, r.command, r.plugin, install))
+		return "", customerrors.NewUserErrorWithHint(fmt.Sprintf(
+			"'datumctl %s %s' comes from the %s plugin, which isn't installed.", r.parent, r.command, r.plugin),
+			"Install it with: "+install)
 	}
 	if m, err := pluginstore.Load(pluginsDir); err != nil || m.Plugins[r.plugin] == nil || m.Plugins[r.plugin].SHA256 == "" {
 		// An install with no recorded digest predates this route, and can't be checked.
-		return "", customerrors.NewUserError(fmt.Sprintf(
-			"'datumctl %s %s' needs the %s plugin installed through datumctl with a recorded digest. Reinstall it with: %s",
-			r.parent, r.command, r.plugin, install))
+		return "", customerrors.NewUserErrorWithHint(fmt.Sprintf(
+			"'datumctl %s %s' needs the %s plugin installed through datumctl with a recorded digest.", r.parent, r.command, r.plugin),
+			"Reinstall it with: "+install)
 	}
 	if err := VerifyManagedPluginIntegrity(pluginsDir, r.plugin, path); err != nil {
 		return "", routeFailure(r, err)
@@ -85,9 +85,9 @@ func routedPluginPath(pluginsDir string, r commandRoute) (string, error) {
 	if r.minVersion != "" {
 		version := installedVersion(pluginsDir, r.plugin)
 		if semver.IsValid(version) && semver.Prerelease(version) == "" && semver.Compare(version, r.minVersion) < 0 {
-			return "", customerrors.NewUserError(fmt.Sprintf(
-				"'datumctl %s %s' needs the %s plugin %s or later, and %s is installed. Upgrade it with: datumctl plugin upgrade %s",
-				r.parent, r.command, r.plugin, r.minVersion, version, r.plugin))
+			return "", customerrors.NewUserErrorWithHint(fmt.Sprintf(
+				"'datumctl %s %s' needs the %s plugin %s or later, and %s is installed.", r.parent, r.command, r.plugin, r.minVersion, version),
+				"Upgrade it with: datumctl plugin upgrade "+r.plugin)
 		}
 	}
 	return path, nil

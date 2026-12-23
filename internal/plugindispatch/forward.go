@@ -81,6 +81,7 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 	var managed bool
 	if routed {
 		if binaryPath, err = routedPluginPath(pluginsDir, route); err != nil {
+			applyErrorFormat(globals, globalValues)
 			return err
 		}
 		managed = true
@@ -97,6 +98,7 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 		// This guards against the binary being silently replaced after install.
 		if verifyErr := VerifyManagedPluginIntegrity(pluginsDir, name, binaryPath); verifyErr != nil {
 			if routed {
+				applyErrorFormat(globals, globalValues)
 				return routeFailure(route, verifyErr)
 			}
 			return verifyErr
@@ -124,6 +126,7 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 	if err := applyGlobalFlags(globals, globalValues); err != nil {
 		if routed {
 			// After a route matched, falling through to cobra would run the parent's plugin instead.
+			applyErrorFormat(globals, globalValues)
 			return routeFailure(route, err)
 		}
 		// A value the flag rejects (say "-v abc"): cobra reports it in its own
@@ -227,6 +230,17 @@ func applyGlobalFlags(globals *pflag.FlagSet, values []globalFlagValue) error {
 		}
 	}
 	return nil
+}
+
+// applyErrorFormat sets only --error-format from the recorded global flags, so a route refused before the others are
+// applied is still reported in the format the user asked for. The rest stay unapplied, since nothing runs after a
+// refusal.
+func applyErrorFormat(globals *pflag.FlagSet, values []globalFlagValue) {
+	for _, v := range values {
+		if v.name == "error-format" {
+			_ = globals.Set(v.name, v.value)
+		}
+	}
 }
 
 // splitSessionFlag removes datumctl's global --session flag ("--session X" or
