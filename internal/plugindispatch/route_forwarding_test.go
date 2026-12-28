@@ -57,6 +57,13 @@ func forward(t *testing.T, pluginsDir string, args ...string) string {
 // forwardWithEnv is forward with extra environment for the child.
 func forwardWithEnv(t *testing.T, pluginsDir string, env []string, args ...string) string {
 	t.Helper()
+	out, _ := forwardWithStatus(t, pluginsDir, env, args...)
+	return out
+}
+
+// forwardWithStatus is forwardWithEnv with the child's exit status too.
+func forwardWithStatus(t *testing.T, pluginsDir string, env []string, args ...string) (string, int) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestForwardingChild$", "--"}, args...)...)
 	cmd.Env = append(append(os.Environ(), forwardingChildEnv+"="+pluginsDir), env...)
 	out, err := cmd.CombinedOutput()
@@ -64,7 +71,7 @@ func forwardWithEnv(t *testing.T, pluginsDir string, env []string, args ...strin
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("run %v: %v", args, err)
 	}
-	return string(out)
+	return string(out), cmd.ProcessState.ExitCode()
 }
 
 // TestForwardingChild is the child process that forward starts. Its active
@@ -304,7 +311,10 @@ func TestForwardRoute_refusalsFollowErrorFormat(t *testing.T) {
 				if tc.setup != nil {
 					tc.setup(t, dir)
 				}
-				got := forwardWithEnv(t, dir, tc.env, args...)
+				got, status := forwardWithStatus(t, dir, tc.env, args...)
+				if status != 1 {
+					t.Errorf("exit status %d, want 1", status)
+				}
 				var env struct {
 					Error struct {
 						Message string `json:"message"`
@@ -319,6 +329,45 @@ func TestForwardRoute_refusalsFollowErrorFormat(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// setVersion records version for the network plugin, as datumctl recorded it and as its binary reported it.
+func setVersion(t *testing.T, dir, version string) {
+	t.Helper()
+	m, err := pluginstore.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Plugins["network"].Version = version
+	m.Plugins["network"].Manifest = &pluginstore.PluginManifest{Name: "network", Version: version}
+	writeManifest(t, dir, m)
+}
+
+func TestForwardRoute_runsOnlyANetworkPluginThatHasTheCommand(t *testing.T) {
+	const refusal = "error: 'datumctl iam access-rule' needs the network plugin v0.48.0 or later, and v0.47.3 is installed.\n" +
+		"Upgrade it with: datumctl plugin upgrade network\n"
+	for _, tc := range []struct {
+		version string
+		args    []string
+		want    string
+		status  int
+	}{
+		{"v0.47.3", []string{"iam", "access-rule", "list"}, refusal, 1},
+		{"v0.47.3", []string{"iam", "--project", "p", "access-rule", "list"}, refusal, 1},
+		{"v0.47.3", []string{"iam", "access-rule", "--help"}, refusal, 1},
+		{"v0.47.3", []string{"network", "list"}, "network project= session=" + ovProd + " args=list\n", 0},
+		{"v0.47.3", []string{"iam", "issuer", "list"}, "iam project= session=" + ovProd + " args=issuer list\n", 0},
+		{"v0.48.0", []string{"iam", "access-rule", "list"}, "network project= session=" + ovProd + " args=access-rule list\n", 0},
+		{"v0.48.0", []string{"iam", "--project", "p", "access-rule", "list"}, "network project=p session=" + ovProd + " args=access-rule list\n", 0},
+	} {
+		t.Run(tc.version+" "+strings.Join(tc.args, " "), func(t *testing.T) {
+			dir := installScripts(t, "iam", "network")
+			setVersion(t, dir, tc.version)
+			if got, status := forwardWithStatus(t, dir, nil, tc.args...); got != tc.want || status != tc.status {
+				t.Errorf("exit status %d and %q, want %d and %q", status, got, tc.status, tc.want)
+			}
+		})
 	}
 }
 

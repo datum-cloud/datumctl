@@ -21,15 +21,15 @@ type commandRoute struct {
 	command string
 	plugin  string
 	short   string
-	// minVersion is the oldest plugin release that has the command; empty until that release exists. A plugin whose
-	// version isn't a release, such as a development build, is let through.
+	// minVersion is the oldest plugin release that has the command. A plugin whose version isn't a release, such as a
+	// development build, is let through.
 	minVersion string
 }
 
 // commandRoutes is the table. Trusting an issuer (Milo's iam plugin) and letting its workloads join a network
 // (network-services-operator's network plugin) are one task for a customer, so both sit under "datumctl iam".
 var commandRoutes = []commandRoute{
-	{parent: "iam", command: "access-rule", plugin: "network", short: "Let an issuer's tokens join a network"},
+	{parent: "iam", command: "access-rule", plugin: "network", short: "Let an issuer's tokens join a network", minVersion: "v0.48.0"},
 }
 
 // resolveRoute matches "<parent> [datumctl's global flags] <command> REST..." and returns the route, the plugin's

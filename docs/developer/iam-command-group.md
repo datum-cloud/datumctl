@@ -51,8 +51,9 @@ before and after `iam`, and `--session` anywhere, then routes only when the next
 the same integrity check as any managed plugin, never a binary found on `PATH`. Any failure after the match ends the
 command with its own error; it never falls back to running `iam`. Without the plugin, the error says how to install it.
 
-**A minimum version.** The route names the oldest `network` release that has the commands. An older plugin is refused
-with an instruction to upgrade. A development build, whose version isn't a release, is let through.
+**A minimum version.** The route names the oldest `network` release that has the commands, v0.48.0. An older plugin is
+refused with an instruction to upgrade, going by the version its binary reported when it was installed. A development
+build, whose version isn't a release, is let through.
 
 **Help and completion match running.** `datumctl iam --help`, and a bare `datumctl iam`, end with:
 
