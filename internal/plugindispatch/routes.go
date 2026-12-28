@@ -82,13 +82,15 @@ func routedPluginPath(pluginsDir string, r commandRoute) (string, error) {
 	if err := VerifyManagedPluginIntegrity(pluginsDir, r.plugin, path); err != nil {
 		return "", routeFailure(r, err)
 	}
-	if r.minVersion != "" {
-		version := installedVersion(pluginsDir, r.plugin)
-		if semver.IsValid(version) && semver.Prerelease(version) == "" && semver.Compare(version, r.minVersion) < 0 {
-			return "", customerrors.NewUserErrorWithHint(fmt.Sprintf(
-				"'datumctl %s %s' needs the %s plugin %s or later, and %s is installed.", r.parent, r.command, r.plugin, r.minVersion, version),
-				"Upgrade it with: datumctl plugin upgrade "+r.plugin)
+	if version, recorded := installedVersions(pluginsDir, r.plugin); olderThan(version, r.minVersion) {
+		hint := "Upgrade it with: datumctl plugin upgrade " + r.plugin
+		if !olderThan(recorded, r.minVersion) {
+			// "plugin upgrade" goes by the recorded version, so it would call this plugin up to date.
+			hint = "Reinstall it with: " + install
 		}
+		return "", customerrors.NewUserErrorWithHint(fmt.Sprintf(
+			"'datumctl %s %s' needs the %s plugin %s or later, and %s is installed.", r.parent, r.command, r.plugin, r.minVersion, version),
+			hint)
 	}
 	return path, nil
 }
@@ -115,20 +117,34 @@ func helpOnly(globals *pflag.FlagSet, args []string) bool {
 	return err == nil && onlyFlags(rest)
 }
 
-// installedVersion is the version datumctl recorded when it installed the plugin, with a leading "v".
-func installedVersion(pluginsDir, name string) string {
+// installedVersions returns the plugin's version and the one datumctl recorded at install, each with a leading "v".
+// They can differ: "plugin install name@version" records the version asked for, while the archive is always the
+// catalog's current one. So the version is the one the binary itself reported when it was installed, and the recorded
+// one stands in only when the binary reported none.
+func installedVersions(pluginsDir, name string) (version, recorded string) {
 	m, err := pluginstore.Load(pluginsDir)
 	if err != nil || m.Plugins[name] == nil {
-		return ""
+		return "", ""
 	}
-	v := m.Plugins[name].Version
-	if v == "" && m.Plugins[name].Manifest != nil {
-		v = m.Plugins[name].Manifest.Version
+	withV := func(v string) string {
+		if v != "" && !strings.HasPrefix(v, "v") {
+			return "v" + v
+		}
+		return v
 	}
-	if v != "" && !strings.HasPrefix(v, "v") {
-		v = "v" + v
+	recorded = withV(m.Plugins[name].Version)
+	if manifest := m.Plugins[name].Manifest; manifest != nil {
+		if v := withV(manifest.Version); semver.IsValid(v) {
+			return v, recorded
+		}
 	}
-	return v
+	return recorded, recorded
+}
+
+// olderThan reports whether version is a release older than minimum. A version that isn't a release, such as a
+// development build's, never is, and neither is any version when there is no minimum.
+func olderThan(version, minimum string) bool {
+	return minimum != "" && semver.IsValid(version) && semver.Prerelease(version) == "" && semver.Compare(version, minimum) < 0
 }
 
 // onlyFlags reports whether args name no command, as in "iam --help": only then is the parent's own help shown.

@@ -2,6 +2,7 @@ package plugindispatch
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,45 @@ func TestRoutedPluginVersion(t *testing.T) {
 			}
 			if err != nil && !strings.Contains(err.Error(), "datumctl plugin upgrade network") {
 				t.Errorf("err %v", err)
+			}
+		})
+	}
+}
+
+// "plugin install name@version" records the version asked for, whatever the catalog's archive holds, so the route
+// goes by what the binary reported.
+func TestRoutedPluginVersionIsTheBinarys(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	withRoute(t, commandRoute{parent: "iam", command: "access-rule", plugin: "network", minVersion: "v1.2.0"})
+	const upgrade, reinstall = "Upgrade it with: datumctl plugin upgrade network", "Reinstall it with: datumctl plugin install network"
+	for _, tc := range []struct {
+		name, recorded, reported string
+		refused, hint            string
+	}{
+		{"both old", "v1.1.9", "v1.1.9", "v1.1.9 is installed", upgrade},
+		{"recorded newer than the binary", "v1.2.0", "v1.0.0", "v1.0.0 is installed", reinstall},
+		{"reported without a v", "v1.2.0", "1.0.0", "v1.0.0 is installed", reinstall},
+		{"recorded older than the binary", "v1.0.0", "v1.2.0", "", ""},
+		{"a build that reports no release", "v1.2.0", "dev", "", ""},
+		{"an old release that reports none", "v1.1.9", "dev", "v1.1.9 is installed", upgrade},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeFakeBinary(t, dir, "network")
+			writeManifest(t, dir, &pluginstore.Manifest{Plugins: map[string]*pluginstore.InstalledPlugin{
+				"network": {Source: "network", Version: tc.recorded, SHA256: sha256HexFile(t, path),
+					Manifest: &pluginstore.PluginManifest{Name: "network", Version: tc.reported}},
+			}})
+			_, err := routedPluginPath(dir, commandRoutes[0])
+			if tc.refused == "" {
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+				return
+			}
+			var user *customerrors.UserError
+			if !errors.As(err, &user) || !strings.Contains(user.Message, tc.refused) || user.Hint != tc.hint {
+				t.Errorf("got %#v, want %q and hint %q", err, tc.refused, tc.hint)
 			}
 		})
 	}
