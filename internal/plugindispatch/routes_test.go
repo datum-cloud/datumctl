@@ -97,12 +97,19 @@ func TestRoutedPluginMustBeInstalled(t *testing.T) {
 	}
 }
 
+// A copy on PATH is no installed plugin, even the very file datumctl recorded, once the installed one is gone.
 func TestRoutedPluginIsNeverTakenFromPath(t *testing.T) {
 	pathDir := t.TempDir()
-	writeFakeBinary(t, pathDir, "datumctl-network")
+	path := writeFakeBinary(t, pathDir, "datumctl-network")
 	t.Setenv("PATH", pathDir)
-	if _, err := routedPluginPath(t.TempDir(), commandRoutes[0]); err == nil {
-		t.Fatal("a network executable on PATH was used")
+	recorded := t.TempDir()
+	writeManifest(t, recorded, &pluginstore.Manifest{Plugins: map[string]*pluginstore.InstalledPlugin{
+		"network": {Source: "network", Version: "v0.48.0", SHA256: sha256HexFile(t, path)},
+	}})
+	for name, dir := range map[string]string{"never installed": t.TempDir(), "recorded, its file gone": recorded} {
+		if got, err := routedPluginPath(dir, commandRoutes[0]); err == nil || !strings.Contains(err.Error(), "isn't installed") {
+			t.Errorf("%s: got %q, %v", name, got, err)
+		}
 	}
 }
 
