@@ -8660,7 +8660,7 @@ SOFTWARE.
 ## github.com/zalando/go-keyring
 
 * Name: github.com/zalando/go-keyring
-* Version: v0.2.8
+* Version: v0.2.9
 * License: MIT
 
 ```
@@ -8691,7 +8691,7 @@ SOFTWARE.
 ## github.com/zalando/go-keyring/internal/shellescape
 
 * Name: github.com/zalando/go-keyring/internal/shellescape
-* Version: v0.2.8
+* Version: v0.2.9
 * License: MIT
 
 ```
@@ -12387,7 +12387,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## k8s.io/apiserver/pkg/apis/audit
 
 * Name: k8s.io/apiserver/pkg/apis/audit
-* Version: v0.37.1
+* Version: v0.37.4
 * License: Apache-2.0
 
 ```
