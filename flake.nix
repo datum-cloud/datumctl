@@ -1,6 +1,13 @@
 {
   description = "datumctl - A CLI for interacting with Datum Cloud";
 
+  nixConfig = {
+    extra-substituters = [ "https://datum.cachix.org" ];
+    extra-trusted-public-keys = [
+      "datum.cachix.org-1:6Xt4nIEADxr+wwmDJT6xCukce3Y07W51YnTF03hAp6g="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
