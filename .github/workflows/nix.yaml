@@ -1,0 +1,57 @@
+# Builds the flake on every supported platform and, outside pull requests,
+# pushes the results to the public "datum" Cachix cache (datum.cachix.org).
+#
+# Ownership: the "datum" Cachix account belongs to Datum Technology, Inc.
+# Auth token: CACHIX_AUTH_TOKEN, an Actions secret on the datum-cloud GitHub
+# organization. To rotate it, create a new token with write access to the cache
+# in Cachix, update the org secret, then revoke the old token.
+# Signing key: flake.nix trusts the cache's public key. Rotating the token does
+# not change it; if the signing key itself changes, update flake.nix too.
+name: Nix
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-15
+    env:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Cachix
+        if: github.event_name != 'pull_request' && env.CACHIX_AUTH_TOKEN != ''
+        uses: cachix/cachix-action@v16
+        with:
+          name: ${{ vars.CACHIX_CACHE_NAME || 'datum' }}
+          authToken: ${{ env.CACHIX_AUTH_TOKEN }}
+
+      - name: Build package
+        run: nix build --no-link --print-out-paths .#packages.${{ matrix.system }}.default
