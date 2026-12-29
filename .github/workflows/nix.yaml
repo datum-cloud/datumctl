@@ -1,3 +1,12 @@
+# Builds the flake on every supported platform and, outside pull requests,
+# pushes the results to the public "datum" Cachix cache (datum.cachix.org).
+#
+# Ownership: the "datum" Cachix account belongs to Datum Technology, Inc.
+# Auth token: CACHIX_AUTH_TOKEN, an Actions secret on the datum-cloud GitHub
+# organization. To rotate it, create a new token with write access to the cache
+# in Cachix, update the org secret, then revoke the old token.
+# Signing key: flake.nix trusts the cache's public key. Rotating the token does
+# not change it; if the signing key itself changes, update flake.nix too.
 name: Nix
 
 on:

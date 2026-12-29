@@ -1,6 +1,8 @@
 {
   description = "datumctl - A CLI for interacting with Datum Cloud";
 
+  # Prebuilt packages. Cache ownership and token rotation are documented in
+  # .github/workflows/nix.yaml.
   nixConfig = {
     extra-substituters = [ "https://datum.cachix.org" ];
     extra-trusted-public-keys = [
