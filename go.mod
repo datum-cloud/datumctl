@@ -18,7 +18,7 @@ require (
 	github.com/rodaine/table v1.3.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	go.miloapis.com/activity v0.7.4
 	go.miloapis.com/milo v0.36.29
 	go.miloapis.com/service-catalog v0.14.5
@@ -27,7 +27,7 @@ require (
 	golang.org/x/term v0.48.0
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
-	k8s.io/apiserver v0.37.1
+	k8s.io/apiserver v0.37.4
 	k8s.io/cli-runtime v0.37.4
 	k8s.io/client-go v0.37.4
 	k8s.io/component-base v0.37.4
