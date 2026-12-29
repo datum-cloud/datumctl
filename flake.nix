@@ -19,7 +19,6 @@
     flake-utils.lib.eachSystem [
       "x86_64-linux"
       "aarch64-linux"
-      "x86_64-darwin"
       "aarch64-darwin"
     ] (system:
       let
@@ -87,7 +86,7 @@
             # Hash of Go module dependencies.
             # Update this after changing go.mod/go.sum:
             #   task nix-update-hash
-            vendorHash = "sha256-bMCMvbgEmCZZe3azp8sd3hpRrrMhwWTTV8JRVEM3SJk=";
+            vendorHash = "sha256-ES6IJqptzjIxO5gaPLlBT0LH+/X6NiYln8wEHzXOhj8=";
 
             env.CGO_ENABLED = 0;
 
