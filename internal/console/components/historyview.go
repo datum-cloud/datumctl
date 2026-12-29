@@ -484,7 +484,7 @@ func (m HistoryViewModel) filterBanner() string {
 
 func (m HistoryViewModel) truncationBanner() string {
 	muted := lipgloss.NewStyle().Background(styles.Surface).Foreground(styles.Muted)
-	msg := " showing latest 100 changes; use `datumctl activity history --all-pages` for full "
+	msg := fmt.Sprintf(" showing latest %d changes; use `datumctl activity history --all-pages` for full ", len(m.rows))
 	ruleW := max(0, m.width-len(msg)-4)
 	return muted.Render("── " + msg + strings.Repeat("─", ruleW))
 }

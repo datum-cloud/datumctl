@@ -14,6 +14,7 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 
 	activityv1alpha1 "go.miloapis.com/activity/pkg/apis/activity/v1alpha1"
 	activityclientset "go.miloapis.com/activity/pkg/client/clientset/versioned"
@@ -52,15 +53,15 @@ const historyCacheTTL = 60 * time.Second
 // HistoryClient wraps the activity clientset with a per-resource TTL cache for
 // AuditLogQuery history fetches.
 type HistoryClient struct {
-	factory *client.DatumCloudFactory
-	mu      sync.Mutex
-	cache   map[historyCacheKey]historyCacheEntry
+	restConfig func() (*rest.Config, error)
+	mu         sync.Mutex
+	cache      map[historyCacheKey]historyCacheEntry
 }
 
 func NewHistoryClient(factory *client.DatumCloudFactory) *HistoryClient {
 	return &HistoryClient{
-		factory: factory,
-		cache:   make(map[historyCacheKey]historyCacheEntry),
+		restConfig: func() (*rest.Config, error) { return factory.ConfigFlags.ToRESTConfig() },
+		cache:      make(map[historyCacheKey]historyCacheEntry),
 	}
 }
 
@@ -89,7 +90,7 @@ func (c *HistoryClient) LoadHistory(
 	}
 	c.mu.Unlock()
 
-	restConfig, err := c.factory.ConfigFlags.ToRESTConfig()
+	restConfig, err := c.restConfig()
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("rest config: %w", err)
 	}
@@ -114,7 +115,7 @@ func (c *HistoryClient) LoadHistory(
 		return nil, nil, false, err
 	}
 
-	truncated := result.Status.Continue != "" && len(result.Status.Results) >= 100
+	truncated := result.Status.Continue != ""
 
 	// Results are newest-first; reverse to oldest-first so REV 1 = oldest.
 	events := result.Status.Results

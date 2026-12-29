@@ -1,6 +1,7 @@
 package plugindispatch
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -58,6 +59,12 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 		return nil
 	}
 	name := args[0]
+	pluginArgs := args[1:]
+	route, routedArgs, routedValues, routed := resolveRoute(globals, args)
+	if routed {
+		name, pluginArgs = route.plugin, routedArgs
+		globalValues = append(globalValues, routedValues...)
+	}
 
 	if IsBuiltIn(root, name) {
 		return nil
@@ -70,8 +77,15 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 		aliasedFrom, name = name, plugin
 	}
 
-	binaryPath, managed, err := FindPlugin(name, pluginsDir)
-	if err != nil {
+	var binaryPath string
+	var managed bool
+	if routed {
+		if binaryPath, err = routedPluginPath(pluginsDir, route); err != nil {
+			applyErrorFormat(globals, globalValues)
+			return err
+		}
+		managed = true
+	} else if binaryPath, managed, err = FindPlugin(name, pluginsDir); err != nil {
 		// Not a known plugin in the managed dir or on PATH — let cobra handle it.
 		return nil
 	}
@@ -83,6 +97,10 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 		// Verify the on-disk binary's SHA256 matches the recorded manifest entry.
 		// This guards against the binary being silently replaced after install.
 		if verifyErr := VerifyManagedPluginIntegrity(pluginsDir, name, binaryPath); verifyErr != nil {
+			if routed {
+				applyErrorFormat(globals, globalValues)
+				return routeFailure(route, verifyErr)
+			}
 			return verifyErr
 		}
 	} else {
@@ -106,6 +124,11 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 	// leading global flags touch the factory. Doing it earlier would leave
 	// --project applied on a line cobra is about to parse again.
 	if err := applyGlobalFlags(globals, globalValues); err != nil {
+		if routed {
+			// After a route matched, falling through to cobra would run the parent's plugin instead.
+			applyErrorFormat(globals, globalValues)
+			return routeFailure(route, err)
+		}
 		// A value the flag rejects (say "-v abc"): cobra reports it in its own
 		// words, since it parses the same flags next.
 		return nil
@@ -117,10 +140,19 @@ func ForwardPlugin(pluginsDir string, root *cobra.Command, factory *client.Datum
 	}
 
 	if err := applyPluginSessionOverride(sessionValue, hasSessionFlag); err != nil {
+		if routed {
+			return routeFailure(route, err)
+		}
 		return err
 	}
 
-	return Exec(binaryPath, args[1:], factory)
+	if err := Exec(binaryPath, pluginArgs, factory); err != nil {
+		if routed {
+			return routeFailure(route, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // globalFlags returns datumctl's global flag set: the root command's persistent
@@ -198,6 +230,17 @@ func applyGlobalFlags(globals *pflag.FlagSet, values []globalFlagValue) error {
 		}
 	}
 	return nil
+}
+
+// applyErrorFormat sets only --error-format from the recorded global flags, so a route refused before the others are
+// applied is still reported in the format the user asked for. The rest stay unapplied, since nothing runs after a
+// refusal.
+func applyErrorFormat(globals *pflag.FlagSet, values []globalFlagValue) {
+	for _, v := range values {
+		if v.name == "error-format" {
+			_ = globals.Set(v.name, v.value)
+		}
+	}
 }
 
 // splitSessionFlag removes datumctl's global --session flag ("--session X" or
@@ -361,13 +404,25 @@ func ForwardCompletion(pluginsDir string, root *cobra.Command, factory *client.D
 		return nil
 	}
 	name := completionArgs[0]
+	rest := completionArgs[1:]
+	route, routedArgs, routedValues, routed := resolveRoute(globals, completionArgs)
 
 	// Find the plugin binary.
-	binaryPath, managed, err := FindPlugin(name, pluginsDir)
-	if err != nil {
+	var binaryPath string
+	var managed bool
+	if routed {
+		name, rest = route.plugin, routedArgs
+		globalValues = append(globalValues, routedValues...)
+		if binaryPath, err = routedPluginPath(pluginsDir, route); err != nil {
+			return nil
+		}
+		managed = true
+	} else if binaryPath, managed, err = FindPlugin(name, pluginsDir); err != nil {
 		// Not a plugin — let Cobra handle it.
 		return nil
 	}
+	// Completing the word after a parent with routed commands adds them to the parent plugin's candidates.
+	addRoutes := !routed && isRouteParent(name) && len(rest) == 1
 
 	// For PATH-based (unmanaged) plugins, verify trust before forwarding
 	// completion. Without this check, any datumctl-* binary on PATH would
@@ -393,11 +448,15 @@ func ForwardCompletion(pluginsDir string, root *cobra.Command, factory *client.D
 	// Strip the plugin name from the forwarded args so the plugin sees
 	// ["__complete", <subargs...>] rather than ["__complete", "compute", <subargs...>].
 	// The plugin's own cobra tree has no knowledge of its name as a subcommand.
-	pluginArgs := append([]string{"__complete"}, completionArgs[1:]...)
+	pluginArgs := append([]string{"__complete"}, rest...)
 
 	cmd := exec.Command(binaryPath, pluginArgs...)
 	cmd.Stdin = os.Stdin
+	var captured bytes.Buffer
 	cmd.Stdout = os.Stdout
+	if addRoutes {
+		cmd.Stdout = &captured
+	}
 	cmd.Stderr = os.Stderr
 
 	// Inject DATUM_* variables so the plugin can authenticate API calls during
@@ -415,6 +474,9 @@ func ForwardCompletion(pluginsDir string, root *cobra.Command, factory *client.D
 	}
 
 	runErr := cmd.Run()
+	if addRoutes {
+		_, _ = os.Stdout.Write(withRouteCompletions(captured.Bytes(), name, rest[0]))
+	}
 	if runErr == nil {
 		os.Exit(0)
 	}
@@ -448,24 +510,47 @@ func ForwardHelp(pluginsDir string, root *cobra.Command) error {
 	}
 	name := args[0]
 
+	// Everything after a bare "--" belongs to the plugin's command (as in
+	// splitSessionFlag), so a "-h" there, such as pg_isready's host flag in
+	// "datumctl compute exec x -- pg_isready -h host", is not a help request.
 	hasHelp := false
 	for _, a := range args[1:] {
+		if a == "--" {
+			break
+		}
 		if a == "--help" || a == "-h" {
 			hasHelp = true
 			break
 		}
 	}
-	if !hasHelp {
+	// A bare parent of routed commands, such as "datumctl iam", is its help: run the plugin's way, it would replace
+	// datumctl's process, leaving no way to list the routed commands after it.
+	parent := name
+	if !hasHelp && (len(args) != 1 || !isRouteParent(name)) {
 		return nil
 	}
+	pluginArgs := args[1:]
+	route, routedArgs, _, routed := resolveRoute(globalFlags(root), args)
 	aliasedFrom := ""
 	if plugin, aliased := ResolveLegacyAlias(name); aliased {
 		aliasedFrom, name = name, plugin
 	}
 
-	binaryPath, managed, err := FindPlugin(name, pluginsDir)
-	if err != nil {
+	var binaryPath string
+	var managed bool
+	if routed {
+		name, pluginArgs = route.plugin, routedArgs
+		if binaryPath, err = routedPluginPath(pluginsDir, route); err != nil {
+			// ForwardPlugin reports it, once.
+			return nil
+		}
+		managed = true
+	} else if binaryPath, managed, err = FindPlugin(name, pluginsDir); err != nil {
 		// Not a known plugin — let Cobra handle it normally.
+		return nil
+	}
+	if !hasHelp && !mayRun(pluginsDir, name, binaryPath, managed) {
+		// A bare parent isn't a request for help: ForwardPlugin and the root RunE refuse it in their own words.
 		return nil
 	}
 	if aliasedFrom != "" {
@@ -486,13 +571,16 @@ func ForwardHelp(pluginsDir string, root *cobra.Command) error {
 	}
 
 	// Forward the args to the plugin (strip the plugin name, keep the rest).
-	cmd := exec.Command(binaryPath, args[1:]...)
+	cmd := exec.Command(binaryPath, pluginArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
 	runErr := cmd.Run()
 	if runErr == nil {
+		if !routed && isRouteParent(parent) && helpOnly(globalFlags(root), pluginArgs) {
+			printRoutes(os.Stdout, pluginsDir, parent)
+		}
 		os.Exit(0)
 	}
 

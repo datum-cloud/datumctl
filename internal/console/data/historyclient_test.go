@@ -2,11 +2,64 @@ package data
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	authnv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+	"k8s.io/client-go/rest"
+
+	activityv1alpha1 "go.miloapis.com/activity/pkg/apis/activity/v1alpha1"
 )
+
+// --- LoadHistory ---
+
+func TestLoadHistory_TruncatedFollowsCursor(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		events int
+		cursor string
+		want   bool
+	}{
+		{"short page with a cursor", 3, "next", true},
+		{"full page with a cursor", 100, "next", true},
+		{"short page without a cursor", 3, "", false},
+		{"full page without a cursor", 100, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(&activityv1alpha1.AuditLogQuery{
+					TypeMeta: metav1.TypeMeta{APIVersion: "activity.miloapis.com/v1alpha1", Kind: "AuditLogQuery"},
+					Status: activityv1alpha1.AuditLogQueryStatus{
+						Results:  make([]auditv1.Event, tt.events),
+						Continue: tt.cursor,
+					},
+				})
+			}))
+			defer srv.Close()
+
+			c := NewHistoryClient(nil)
+			c.restConfig = func() (*rest.Config, error) { return &rest.Config{Host: srv.URL}, nil }
+
+			for _, source := range []string{"fetched", "cached"} {
+				rows, _, truncated, err := c.LoadHistory(t.Context(), ResourceType{Kind: "Widget"}, "web", "default")
+				if err != nil {
+					t.Fatalf("%s: LoadHistory: %v", source, err)
+				}
+				if len(rows) != tt.events || truncated != tt.want {
+					t.Errorf("%s: got %d rows, truncated %t; want %d, %t", source, len(rows), truncated, tt.events, tt.want)
+				}
+			}
+		})
+	}
+}
 
 // --- classifySource ---
 
