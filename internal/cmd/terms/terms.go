@@ -32,7 +32,7 @@ var newAPI = func(ctx context.Context) (api, error) {
 func Command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "terms",
-		Short: "Agree to Datum's Terms of Service and acknowledge its Privacy Policy",
+		Short: "Respond to Datum's Terms of Service and Privacy Policy",
 		Args:  cobra.NoArgs,
 	}
 	cmd.AddCommand(acceptCommand())
@@ -48,7 +48,7 @@ func acceptCommand() *cobra.Command {
 	o := acceptOptions{}
 	cmd := &cobra.Command{
 		Use:   "accept",
-		Short: "Record that you agree to Datum's Terms of Service and acknowledge its Privacy Policy",
+		Short: "Acknowledge the Privacy Policy, or agree to the Terms of Service for an organization",
 		Long: templates.LongDesc(`
 			Record that you acknowledge Datum's Privacy Policy and, with
 			--organization, that you agree to Datum's Terms of Service on

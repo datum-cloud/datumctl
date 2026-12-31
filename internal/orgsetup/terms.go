@@ -50,8 +50,8 @@ func TermsText(docs Documents) string {
 
 // JoinTermsText is the sentence a person answers when they join their first
 // organization. It names the Terms of Service because the portal's join page
-// does. No acceptance of the Terms is stored for someone joining, because an
-// owner accepts them for the organization.
+// does. While the Terms ask only for an organization's acceptance, nothing is
+// stored about them for someone joining: an owner accepts for the organization.
 func JoinTermsText(docs Documents) string {
 	if !docs.Privacy {
 		return fmt.Sprintf("By joining, you agree to Datum's Terms of Service (%s).", TermsOfServiceURL)
@@ -151,8 +151,8 @@ type currentRevision struct {
 }
 
 // currentRevisions returns the current Terms of Service and Privacy Policy
-// revisions that require acceptance, limited to docs. There are none, without error, when the agreements API isn't
-// served or no revision is in effect yet.
+// revisions that require acceptance, limited to docs. There are none, without
+// error, when the agreements API isn't served or no revision is in effect yet.
 func (a *API) currentRevisions(ctx context.Context, docs Documents) ([]currentRevision, error) {
 	var list struct {
 		Items []document `json:"items"`

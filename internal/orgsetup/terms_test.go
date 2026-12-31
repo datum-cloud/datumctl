@@ -178,6 +178,23 @@ func TestRecordLeavesOutUnshownPrivacyPolicy(t *testing.T) {
 	}
 }
 
+// TestRecordLeavesOutUnshownTerms checks that a Terms revision a user could
+// accept isn't recorded when the person was asked only about the Privacy
+// Policy.
+func TestRecordLeavesOutUnshownTerms(t *testing.T) {
+	f, api := newFakeMilo(t)
+	f.on(http.MethodGet, agreements+"/documents", http.StatusOK, `{"items":[
+	  {"metadata":{"name":"terms-of-service"},"spec":{"title":"Terms of Service","documentType":"TermsOfService","requiresAcceptance":true},
+	   "status":{"latestRevisionRef":{"name":"terms-of-service-v2-0-0","version":"v2.0.0"}}}]}`)
+	f.on(http.MethodGet, agreements+"/documentrevisions/terms-of-service-v2-0-0", http.StatusOK,
+		`{"spec":{"version":"v2.0.0","expectedSubjectKinds":[{"apiGroup":"iam.miloapis.com","kind":"User"}]}}`)
+	f.on(http.MethodPost, agreements+"/documentacceptances", http.StatusCreated, `{}`)
+	got, err := api.RecordUserTermsAcceptance(t.Context(), Documents{Privacy: true})
+	if err != nil || len(got) != 0 || len(f.find(http.MethodPost, "/documentacceptances")) != 0 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
 // TestAcceptanceName pins the name to Milo's AcceptanceName: the server
 // refuses any other. The suffix is the first 10 hex characters of
 // sha256("iam.miloapis.com/User/alice/alice"), computed separately.
