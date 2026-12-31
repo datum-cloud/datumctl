@@ -3,7 +3,6 @@
 package invitations
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 const (
@@ -247,7 +247,10 @@ func (r responder) accept(ctx context.Context, ref string) error {
 				orgsetup.JoinTermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
 		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText(docs), inv.OrganizationName)
-		line, _ := bufio.NewReader(r.in).ReadString('\n')
+		line, err := prompt.ReadLine(ctx, r.in)
+		if err != nil && ctx.Err() != nil {
+			return err
+		}
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			return customerrors.NewUserError("Not joined: you need to agree to the terms first.")
 		}

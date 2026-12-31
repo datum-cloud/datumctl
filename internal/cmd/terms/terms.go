@@ -3,7 +3,6 @@
 package terms
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 // api is what the command needs; tests swap in a fake.
@@ -101,7 +101,10 @@ func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut
 				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
 		fmt.Fprintf(errOut, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
-		line, _ := bufio.NewReader(in).ReadString('\n')
+		line, err := prompt.ReadLine(ctx, in)
+		if err != nil && ctx.Err() != nil {
+			return err
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			return customerrors.NewUserError("Nothing recorded: you didn't agree.")
 		}

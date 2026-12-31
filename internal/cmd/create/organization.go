@@ -1,7 +1,6 @@
 package create
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"go.datum.net/datumctl/internal/onboarding"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 const (
@@ -198,7 +198,11 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
 			)
 		}
-		if !confirmTerms(streams.In, streams.ErrOut, docs) {
+		agreed, err := confirmTerms(ctx, streams.In, streams.ErrOut, docs)
+		if err != nil {
+			return err
+		}
+		if !agreed {
 			return customerrors.NewUserError("No organization created: you need to agree to the terms first.")
 		}
 	}
@@ -273,15 +277,19 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	return nil
 }
 
-// confirmTerms shows what the person agrees to and reads a y/N answer.
-func confirmTerms(in io.Reader, out io.Writer, docs orgsetup.Documents) bool {
+// confirmTerms shows what the person agrees to and reads a y/N answer. It returns
+// an error only when interrupted.
+func confirmTerms(ctx context.Context, in io.Reader, out io.Writer, docs orgsetup.Documents) (bool, error) {
 	fmt.Fprintf(out, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
-	line, _ := bufio.NewReader(in).ReadString('\n')
+	line, err := prompt.ReadLine(ctx, in)
+	if err != nil && ctx.Err() != nil {
+		return false, err
+	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
-		return true
+		return true, nil
 	default:
-		return false
+		return false, nil
 	}
 }
 

@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/pluginstore"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 // indexListRefreshTimeout bounds the best-effort metadata refresh that
@@ -433,8 +433,10 @@ func confirmCatalogTrust(cmd *cobra.Command, name string) (answered, confirmed b
 	fmt.Fprintln(out, "  Only add catalogs you trust.")
 	fmt.Fprint(out, "\n  Add this catalog? [y/N] ")
 
-	reader := bufio.NewReader(cmd.InOrStdin())
-	line, readErr := reader.ReadString('\n')
+	line, readErr := prompt.ReadLine(cmd.Context(), cmd.InOrStdin())
+	if readErr != nil && cmd.Context().Err() != nil {
+		return false, false, readErr
+	}
 	if readErr != nil && line == "" {
 		// EOF with no input (e.g. non-interactive shell): the prompt went
 		// unanswered. Leave the decision to the caller.

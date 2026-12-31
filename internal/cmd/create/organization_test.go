@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +393,22 @@ func TestCreateOrganizationFinishCommandKeepsSession(t *testing.T) {
 		if want := "datumctl --session sam@acme.example@api.datum.net terms accept --organization org-abc12 --accept-terms"; !strings.Contains(errOut.String(), want) {
 			t.Errorf("%s: stderr %q, want %q", name, errOut.String(), want)
 		}
+	}
+}
+
+func TestCreateOrganizationInterruptedAtPrompt(t *testing.T) {
+	in, w := io.Pipe()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(10*time.Millisecond, cancel)
+	api := &fakeOrgAPI{createdName: "org-abc12"}
+	s, _, _ := streams("")
+	s.In = in
+	if err := completeOptions().run(ctx, api, readyCheck("Ready"), "", s, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(api.created) != 0 || len(api.termsFor) != 0 {
+		t.Fatalf("created %v, terms %v", api.created, api.termsFor)
 	}
 }
 
