@@ -12,23 +12,39 @@ import (
 	"go.datum.net/datumctl/internal/version"
 )
 
-// The links and agreement the cloud portal shows on its first onboarding
-// page, above "Agree and continue".
+// The documents the agreement sentences link to.
 const (
 	TermsOfServiceURL = "https://datum.net/terms-of-service"
 	PrivacyPolicyURL  = "https://datum.net/privacy-policy"
 )
 
-// TermsText is the portal's agreement sentence with the links written out.
-var TermsText = fmt.Sprintf(
-	"By continuing, you agree to Datum's Terms of Service (%s) and Privacy Policy (%s), and to receive periodic emails with updates.",
-	TermsOfServiceURL, PrivacyPolicyURL)
+// TermsText is what a person agrees to when they create an organization. The
+// Terms of Service are agreed to, while the Privacy Policy is only
+// acknowledged. Leave privacy out when NeedsPrivacyAcknowledgement says so.
+//
+// People are signed up to the emails automatically, so the sentence must keep
+// saying so until that becomes a separate choice.
+func TermsText(privacy bool) string {
+	if !privacy {
+		return fmt.Sprintf(
+			"By continuing, you agree to Datum's Terms of Service (%s), and to receive periodic emails with updates.",
+			TermsOfServiceURL)
+	}
+	return fmt.Sprintf(
+		"By continuing, you agree to Datum's Terms of Service (%s), acknowledge its Privacy Policy (%s), and agree to receive periodic emails with updates.",
+		TermsOfServiceURL, PrivacyPolicyURL)
+}
 
-// JoinTermsText is the portal's agreement on its "Join your team on Datum"
-// page, with the links written out.
-var JoinTermsText = fmt.Sprintf(
-	"By joining, you agree to Datum's Terms of Service (%s) and Privacy Policy (%s).",
-	TermsOfServiceURL, PrivacyPolicyURL)
+// JoinTermsText is what a person agrees to when they join their first
+// organization.
+func JoinTermsText(privacy bool) string {
+	if !privacy {
+		return fmt.Sprintf("By joining, you agree to Datum's Terms of Service (%s).", TermsOfServiceURL)
+	}
+	return fmt.Sprintf(
+		"By joining, you agree to Datum's Terms of Service (%s) and acknowledge its Privacy Policy (%s).",
+		TermsOfServiceURL, PrivacyPolicyURL)
+}
 
 // countryAnnotation is where the portal saves the person's country on their
 // User.
@@ -47,13 +63,12 @@ func (a *API) SaveCountry(ctx context.Context, country string) error {
 	return a.do(ctx, http.MethodPatch, u, "application/merge-patch+json", patch, nil)
 }
 
-// acceptedDocumentTypes are the documents the agreement sentence names.
-// Documents of any other type need their own agreement, so datumctl never
-// records one for them.
-var acceptedDocumentTypes = map[string]bool{
-	"TermsOfService": true,
-	"PrivacyPolicy":  true,
-}
+// The document types the agreement sentences name. Documents of any other type
+// need their own agreement, so datumctl never records one for them.
+const (
+	termsOfServiceType = "TermsOfService"
+	privacyPolicyType  = "PrivacyPolicy"
+)
 
 const agreementsPath = "/apis/agreements.miloapis.com/v1alpha1"
 
@@ -105,28 +120,26 @@ type Acceptance struct {
 	Document string
 	Revision string
 	Subject  string
+	// Acknowledged is true for the Privacy Policy, which people acknowledge
+	// rather than agree to. The stored record is the same either way.
+	Acknowledged bool
 }
 
-// RecordUserTermsAcceptance records that the signed-in user accepted the
-// current Terms of Service and Privacy Policy on their own behalf. It needs
-// no organization, so record it before creating or joining one.
-//
-// It returns the acceptances it recorded, including ones that already
-// existed. It records nothing, without error, when the agreements API isn't
-// served or no document asks for a user's acceptance.
-func (a *API) RecordUserTermsAcceptance(ctx context.Context) ([]Acceptance, error) {
-	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: userGroup, Kind: "User", Name: a.UserID})
+// currentRevision is the revision in effect of a document that requires
+// acceptance.
+type currentRevision struct {
+	name  string
+	title string
+	// documentType is termsOfServiceType or privacyPolicyType.
+	documentType string
+	documentRevision
 }
 
-// RecordOrganizationTermsAcceptance records that the signed-in user accepted
-// the current Terms of Service and Privacy Policy on organization's behalf,
-// where a document asks for an organization's acceptance. It needs the
-// organization's owner role, so call it once the role has been applied.
-func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string) ([]Acceptance, error) {
-	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization})
-}
-
-func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef) ([]Acceptance, error) {
+// currentRevisions returns the current Terms of Service and Privacy Policy
+// revisions that require acceptance, leaving out the Privacy Policy unless
+// privacy is set. There are none, without error, when the agreements API isn't
+// served or no revision is in effect yet.
+func (a *API) currentRevisions(ctx context.Context, privacy bool) ([]currentRevision, error) {
 	var docs struct {
 		Items []document `json:"items"`
 	}
@@ -136,26 +149,91 @@ func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef) ([]
 		}
 		return nil, fmt.Errorf("list agreement documents: %w", err)
 	}
-
-	var recorded []Acceptance
+	var revisions []currentRevision
 	for _, doc := range docs.Items {
-		if !doc.Spec.RequiresAcceptance || !acceptedDocumentTypes[doc.Spec.DocumentType] ||
-			doc.Status.LatestRevisionRef == nil ||
+		named := doc.Spec.DocumentType == termsOfServiceType || (privacy && doc.Spec.DocumentType == privacyPolicyType)
+		if !named || !doc.Spec.RequiresAcceptance || doc.Status.LatestRevisionRef == nil ||
 			(doc.Spec.AppliesTo != nil && len(doc.Spec.AppliesTo.Organizations) > 0) {
 			continue
 		}
-		revName := doc.Status.LatestRevisionRef.Name
-		var rev documentRevision
-		if err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documentrevisions/"+url.PathEscape(revName)), "", nil, &rev); err != nil {
-			return recorded, fmt.Errorf("get agreement revision %s: %w", revName, err)
+		rev := currentRevision{name: doc.Status.LatestRevisionRef.Name, title: doc.Spec.Title, documentType: doc.Spec.DocumentType}
+		if err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documentrevisions/"+url.PathEscape(rev.name)), "", nil, &rev.documentRevision); err != nil {
+			return nil, fmt.Errorf("get agreement revision %s: %w", rev.name, err)
 		}
+		revisions = append(revisions, rev)
+	}
+	return revisions, nil
+}
+
+func (a *API) userSubject() subjectRef {
+	return subjectRef{APIGroup: userGroup, Kind: "User", Name: a.UserID}
+}
+
+// NeedsPrivacyAcknowledgement reports whether to ask the signed-in user to
+// acknowledge the Privacy Policy: they haven't acknowledged its current
+// revision. While no revision is in effect there's no record to check, so it
+// returns fallback.
+func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error) {
+	revisions, err := a.currentRevisions(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	subject, inEffect := a.userSubject(), false
+	for _, rev := range revisions {
+		if rev.documentType != privacyPolicyType || !rev.expects(subject) {
+			continue
+		}
+		inEffect = true
+		name := acceptanceName(rev.name, subject, a.UserID)
+		err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documentacceptances/"+url.PathEscape(name)), "", nil, nil)
+		if IsStatus(err, http.StatusNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("check acknowledgement of %s: %w", rev.title, err)
+		}
+	}
+	return !inEffect && fallback, nil
+}
+
+// RecordUserTermsAcceptance records that the signed-in user accepted, on their
+// own behalf, the current documents that ask for a user's acceptance. It needs
+// no organization, so record it before creating or joining one. Set privacy
+// only when the person was shown the Privacy Policy.
+//
+// It returns the acceptances it recorded, including ones that already
+// existed. It records nothing, without error, when the agreements API isn't
+// served or no document asks for a user's acceptance.
+func (a *API) RecordUserTermsAcceptance(ctx context.Context, privacy bool) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, a.userSubject(), privacy)
+}
+
+// RecordOrganizationTermsAcceptance records that the signed-in user accepted,
+// on organization's behalf, the current documents that ask for an
+// organization's acceptance. It needs the organization's owner role, so call
+// it once the role has been applied. Set privacy only when the person was
+// shown the Privacy Policy.
+func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string, privacy bool) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization}, privacy)
+}
+
+func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef, privacy bool) ([]Acceptance, error) {
+	revisions, err := a.currentRevisions(ctx, privacy)
+	if err != nil {
+		return nil, err
+	}
+	var recorded []Acceptance
+	for _, rev := range revisions {
 		if !rev.expects(subject) {
 			continue
 		}
-		if err := a.createAcceptance(ctx, revName, rev.Spec.Version, subject); err != nil {
-			return recorded, fmt.Errorf("record acceptance of %s: %w", doc.Spec.Title, err)
+		if err := a.createAcceptance(ctx, rev.name, rev.Spec.Version, subject); err != nil {
+			return recorded, fmt.Errorf("record acceptance of %s: %w", rev.title, err)
 		}
-		recorded = append(recorded, Acceptance{Document: doc.Spec.Title, Revision: revName, Subject: subject.Kind + "/" + subject.Name})
+		recorded = append(recorded, Acceptance{
+			Document: rev.title, Revision: rev.name, Subject: subject.Kind + "/" + subject.Name,
+			Acknowledged: rev.documentType == privacyPolicyType,
+		})
 	}
 	return recorded, nil
 }
@@ -176,6 +254,9 @@ func (a *API) createAcceptance(ctx context.Context, revision, revisionVersion st
 		"kind":       "DocumentAcceptance",
 		"metadata":   map[string]any{"name": acceptanceName(revision, subject, a.UserID)},
 		"spec": map[string]any{
+			// No contentHash: Milo defines it as the hash of the text the
+			// user saw, and datumctl shows a link rather than the text. The
+			// server fills it in from the revision.
 			"documentRevisionRef": map[string]any{"name": revision, "version": revisionVersion},
 			"subjectRef":          subject,
 			"context": map[string]any{

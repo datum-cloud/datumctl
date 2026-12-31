@@ -61,10 +61,12 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			The display name defaults to the business name, or else the
 			contact's name.
 
-			Creating your first organization means agreeing to Datum's Terms
-			of Service and Privacy Policy, as in the cloud portal. In a terminal
-			datumctl shows them and asks. Elsewhere pass --accept-terms. Agents
-			must show the person the terms and ask before passing it.
+			Creating an organization means agreeing to Datum's Terms of Service
+			on its behalf, every time. You also acknowledge Datum's Privacy
+			Policy, unless you already have. In a terminal datumctl links to
+			them and asks. Elsewhere pass --accept-terms. Agents must show the
+			person the links and ask before passing it, for each organization.
+			A dry run doesn't ask.
 
 			New accounts get a quick security check first, as in the portal:
 			the command waits for it, and stops if the account is under review
@@ -113,7 +115,7 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 	f.StringVar(&o.contact.Address.PostalCode, "postal-code", "", "Postal or ZIP code")
 	f.StringVar(&o.contact.Address.Country, "country", "", "Two-letter country code, such as US or GB")
 	f.BoolVar(&o.acceptTerms, "accept-terms", false,
-		"Agree to Datum's Terms of Service and Privacy Policy. Agents: only after showing the person "+orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
+		"Agree to Datum's Terms of Service and acknowledge its Privacy Policy. Agents: only after showing the person "+orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
 	f.BoolVar(&o.dryRun, "dry-run", false, "Check the request with the server without creating anything")
 	f.StringVarP(&o.output, "output", "o", "", "Output format: json, yaml or name")
 	return cmd
@@ -128,8 +130,9 @@ type organizationAPI interface {
 	CreateOrganization(ctx context.Context, displayName string, contact orgsetup.Contact, dryRun bool) (*resourcemanagerv1alpha1.Organization, error)
 	SaveCountry(ctx context.Context, country string) error
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
-	RecordUserTermsAcceptance(ctx context.Context) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string) ([]orgsetup.Acceptance, error)
+	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
+	RecordUserTermsAcceptance(ctx context.Context, privacy bool) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, privacy bool) ([]orgsetup.Acceptance, error)
 	orgsetup.AccountReader
 }
 
@@ -173,29 +176,38 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	if err != nil {
 		return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
 	}
-	// The portal asks for the terms only before someone's first
-	// organization, so datumctl does the same.
 	firstOrg := len(memberships) == 0
-	agreed := o.acceptTerms
-	if firstOrg && !agreed {
+	// The Terms of Service bind the organization, so every new one needs its
+	// own agreement. The Privacy Policy is the person's own, so they're asked
+	// only until they've acknowledged it. A dry run creates nothing to agree
+	// for. --accept-terms covers both documents.
+	privacy := true
+	if !o.acceptTerms && !o.dryRun {
+		// Before a Privacy Policy revision is in effect nothing records who
+		// has seen it, so ask with the first organization only.
+		privacy, err = api.NeedsPrivacyAcknowledgement(ctx, firstOrg)
+		if err != nil {
+			return customerrors.WrapUserErrorWithHint(
+				"No organization created: we couldn't check which terms you need to agree to.",
+				"Try again in a moment.", err)
+		}
 		if !interactive || o.output != "" {
 			return customerrors.NewUserErrorWithHint(
-				"Creating your first organization means agreeing to Datum's terms.",
-				orgsetup.TermsText+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
+				"Creating an organization means agreeing to Datum's terms.",
+				orgsetup.TermsText(privacy)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
 			)
 		}
-		if !confirmTerms(streams.In, streams.ErrOut) {
+		if !confirmTerms(streams.In, streams.ErrOut, privacy) {
 			return customerrors.NewUserError("No organization created: you need to agree to the terms first.")
 		}
-		agreed = true
 	}
 
-	if agreed && !o.dryRun {
-		// Record the person's own agreement first: once they're a member
-		// of an organization, datumctl never asks again.
-		if _, err := api.RecordUserTermsAcceptance(ctx); err != nil {
+	if !o.dryRun {
+		// Record the person's own part first: it needs no organization, so
+		// if it fails nothing has been created.
+		if _, err := api.RecordUserTermsAcceptance(ctx, privacy); err != nil {
 			return customerrors.WrapUserErrorWithHint(
-				"No organization created: we couldn't record that you agreed to the terms.",
+				"No organization created: we couldn't record your response to Datum's terms.",
 				"Try again in a moment.", err)
 		}
 	}
@@ -223,17 +235,20 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		fmt.Fprintf(streams.ErrOut, "Setting up your access to %s...\n", orgID)
 	}
 	rolesErr := api.WaitForRoles(ctx, orgID, rolesTimeout, rolesInterval)
-	if rolesErr != nil && !errors.Is(rolesErr, orgsetup.ErrRolesTimeout) {
-		return rolesErr
-	}
 
-	if agreed {
-		// Agreeing on the organization's behalf needs its owner role.
-		retry := fmt.Sprintf("Run 'datumctl terms accept --organization %s --accept-terms' to record it", orgID)
-		if rolesErr != nil {
-			fmt.Fprintf(streams.ErrOut, "Warning: we haven't recorded that you agreed to the terms on the organization's behalf, because your access isn't ready yet. %s once it is.\n", retry)
-		} else if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID); err != nil {
-			fmt.Fprintf(streams.ErrOut, "Warning: we couldn't record that you agreed to the terms on the organization's behalf: %v\n%s.\n", err, retry)
+	// Agreeing on the organization's behalf needs its owner role. The
+	// organization exists by now, so if this fails say how to finish rather
+	// than leave the person to create a second one.
+	finish := fmt.Sprintf("datumctl terms accept --organization %s --accept-terms", orgID)
+	switch {
+	case errors.Is(rolesErr, orgsetup.ErrRolesTimeout):
+		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but your agreement to the Terms of Service isn't recorded for it yet, because your access isn't ready.\nTo finish, wait a minute and run '%s'.\n", displayName, orgID, finish)
+	case rolesErr != nil:
+		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but setup stopped before your agreement to the Terms of Service was recorded for it.\nTo finish, run '%s'.\n", displayName, orgID, finish)
+		return rolesErr
+	default:
+		if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, privacy); err != nil {
+			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run '%s'.\n", displayName, orgID, err, finish)
 		}
 	}
 
@@ -255,9 +270,9 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	return nil
 }
 
-// confirmTerms shows the portal's agreement and reads a y/N answer.
-func confirmTerms(in io.Reader, out io.Writer) bool {
-	fmt.Fprintf(out, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText)
+// confirmTerms shows what the person agrees to and reads a y/N answer.
+func confirmTerms(in io.Reader, out io.Writer, privacy bool) bool {
+	fmt.Fprintf(out, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(privacy))
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":

@@ -162,20 +162,24 @@ organizations your email domain lets you join; `datumctl invitations accept
 
 Create an organization from the terminal with `datumctl create organization`.
 It needs a contact name and email and a full postal address, and Datum sets up
-the organization's billing account from them. Creating your first
-organization means agreeing to Datum's Terms of Service and Privacy Policy, as
-in the portal: datumctl shows them and asks, or takes `--accept-terms`. Agents
-must show the person the terms and ask before passing it. Add a payment method
-in the [Datum Cloud portal](https://cloud.datum.net).
+the organization's billing account from them. Add a payment method in the
+[Datum Cloud portal](https://cloud.datum.net).
+
+Creating an organization means agreeing to Datum's Terms of Service on its
+behalf, every time. You also acknowledge Datum's Privacy Policy, unless you
+already have. datumctl links to them and asks, or takes `--accept-terms`.
+Agents must show the person the links and ask before passing it, for each
+organization. Joining your first organization asks too.
 
 As in the portal, new accounts get a quick security check before they can
 create an organization. `datumctl create organization` waits for it, and stops
 if the account is under review or suspended.
 
-`datumctl terms accept` records that you agree to the terms, and with
-`--organization` that you agree on behalf of an organization you own. Use it if
-`datumctl create organization` says it couldn't record the organization's
-agreement.
+`datumctl terms accept` records that you acknowledge the Privacy Policy, and
+with `--organization` that you agree to the Terms of Service on behalf of an
+organization you own. If `datumctl create organization` warns that your
+agreement isn't recorded, the organization already exists: run the
+`datumctl terms accept` command it prints rather than creating it again.
 
 Onboarding is checked **per organization**, based on your active context or
 `--organization` / `--project` flags. User-scoped discovery commands such as
