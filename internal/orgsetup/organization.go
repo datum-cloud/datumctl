@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
@@ -26,9 +28,17 @@ func (a *API) Memberships(ctx context.Context) ([]resourcemanagerv1alpha1.Organi
 	return list.Items, nil
 }
 
+// ErrCreateOutcomeUnknown means the create request may have reached the server
+// but no answer came back that settles it, so the organization may exist. It
+// wraps a StatusError when the server answered with a server error.
+var ErrCreateOutcomeUnknown = errors.New("the organization may have been created")
+
 // CreateOrganization creates an organization on the signed-in user's control
 // plane, which makes them its owner. Milo names it org-<random>. With dryRun
 // the server validates it and stores nothing.
+//
+// The error is an ErrCreateOutcomeUnknown when the organization may have been
+// created anyway. Creating it again would make a second one.
 func (a *API) CreateOrganization(ctx context.Context, displayName string, contact Contact, dryRun bool) (*resourcemanagerv1alpha1.Organization, error) {
 	org := &resourcemanagerv1alpha1.Organization{
 		TypeMeta: metav1.TypeMeta{
@@ -47,15 +57,32 @@ func (a *API) CreateOrganization(ctx context.Context, displayName string, contac
 	if dryRun {
 		u += "&dryRun=All"
 	}
+	// Until there's a connection nothing has been sent, so a failure to sign
+	// in, resolve or connect can't have created anything.
+	var connected atomic.Bool
+	sendCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	var created resourcemanagerv1alpha1.Organization
-	if err := a.do(ctx, http.MethodPost, u, "", org, &created); err != nil {
+	if err := a.do(sendCtx, http.MethodPost, u, "", org, &created); err != nil {
+		if !dryRun && connected.Load() && !refused(err) {
+			return nil, fmt.Errorf("%w: %w", ErrCreateOutcomeUnknown, err)
+		}
 		var se *StatusError
 		if errors.As(err, &se) && (se.StatusCode == http.StatusUnprocessableEntity || se.StatusCode == http.StatusBadRequest || se.StatusCode == http.StatusForbidden) {
-			return nil, fmt.Errorf("%s", se.apiMessage())
+			return nil, fmt.Errorf("%s", se.APIMessage())
 		}
 		return nil, err
 	}
 	return &created, nil
+}
+
+// refused reports whether err is the server turning the request down. A server
+// error or timeout isn't: a gateway can send one after the API server has
+// stored the object.
+func refused(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.StatusCode < http.StatusInternalServerError && se.StatusCode != http.StatusRequestTimeout
 }
 
 // ErrRolesTimeout means the user's roles on a new organization weren't

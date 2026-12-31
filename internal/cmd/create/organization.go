@@ -72,7 +72,17 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			New accounts get a quick security check first, as in the portal:
 			the command waits for it, and stops if the account is under review
 			or suspended. It then waits until you have access to the new
-			organization and says what's left before it's ready to use.`),
+			organization and says what's left before it's ready to use.
+
+			Except for a dry run, exit status 0 means the organization was
+			created. If your agreement to the Terms of Service couldn't be
+			recorded for it, the command still exits 0, unless you interrupt it,
+			and prints a warning with the 'datumctl terms accept' command that
+			finishes. Scripts can run that command after every create, because
+			repeating it is safe.
+			Running create again is not: each run makes another organization.
+			After any other exit status, read the message before you retry,
+			because it says if an organization was or may have been created.`),
 		Example: templates.Examples(`
 			# Create an organization from flags
 			datumctl create organization "Acme Labs" \
@@ -218,6 +228,26 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	}
 
 	org, err := api.CreateOrganization(ctx, displayName, contact, o.dryRun)
+	if errors.Is(err, orgsetup.ErrCreateOutcomeUnknown) {
+		reason := "the server's answer didn't arrive."
+		var status *orgsetup.StatusError
+		if errors.As(err, &status) {
+			reason = fmt.Sprintf("the server returned an error (HTTP %d).", status.StatusCode)
+			if detail := status.APIMessage(); detail != "" {
+				reason = fmt.Sprintf("the server returned an error (HTTP %d): %s", status.StatusCode, detail)
+			}
+		}
+		message := fmt.Sprintf("We don't know if organization %q was created, because %s", displayName, reason)
+		hint := fmt.Sprintf("Before you create it again, look for it with '%s', or you may end up with two.\nIf it's there, finish with '%s'.",
+			datumconfig.SuggestCommand("get organizations"),
+			datumconfig.SuggestCommand("terms accept --organization <organization> --accept-terms"))
+		if ctx.Err() != nil {
+			// An interrupt exits with only "Aborted.", so say it here.
+			fmt.Fprintf(streams.ErrOut, "\nWarning: %s\n%s\n", message, hint)
+			return ctx.Err()
+		}
+		return customerrors.WrapUserErrorWithHint(message, hint, err)
+	}
 	if err != nil {
 		return customerrors.WrapUserError("We couldn't create the organization: "+err.Error(), err)
 	}
@@ -256,6 +286,9 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	default:
 		if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, docs); err != nil {
 			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run '%s'.\n", displayName, orgID, err, finish)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 	}
 

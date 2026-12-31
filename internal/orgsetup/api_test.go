@@ -1,7 +1,9 @@
 package orgsetup
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -112,6 +114,78 @@ func TestCreateOrganizationDryRunAndErrors(t *testing.T) {
 	if q := f.find(http.MethodPost, "/organizations")[0].Query; q != "fieldManager=datumctl&dryRun=All" {
 		t.Errorf("query = %q", q)
 	}
+}
+
+// TestCreateOrganizationOutcome checks when a failed create says the
+// organization may exist anyway: only when the request may have been sent and
+// the server didn't turn it down.
+func TestCreateOrganizationOutcome(t *testing.T) {
+	const path = ucp + "/apis/resourcemanager.miloapis.com/v1alpha1/organizations"
+	create := func(ctx context.Context, api *API, dryRun bool) error {
+		_, err := api.CreateOrganization(ctx, "Acme Labs", fullContact(), dryRun)
+		return err
+	}
+
+	for status, unknown := range map[int]bool{
+		http.StatusBadRequest: false, http.StatusUnauthorized: false, http.StatusForbidden: false, http.StatusConflict: false,
+		http.StatusUnprocessableEntity: false, http.StatusTooManyRequests: false,
+		http.StatusRequestTimeout: true, http.StatusInternalServerError: true, http.StatusBadGateway: true, http.StatusGatewayTimeout: true,
+	} {
+		f, api := newFakeMilo(t)
+		f.on(http.MethodPost, path, status, `{"kind":"Status","message":"no"}`)
+		if err := create(t.Context(), api, false); err == nil || errors.Is(err, ErrCreateOutcomeUnknown) != unknown {
+			t.Errorf("HTTP %d: err = %v, want unknown %v", status, err, unknown)
+		}
+	}
+
+	hangUp := func(w http.ResponseWriter, _ []byte) { panic(http.ErrAbortHandler) }
+	t.Run("connection lost after sending", func(t *testing.T) {
+		f, api := newFakeMilo(t)
+		f.routes["POST "+path] = hangUp
+		if err := create(t.Context(), api, false); !errors.Is(err, ErrCreateOutcomeUnknown) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a dry run stores nothing", func(t *testing.T) {
+		f, api := newFakeMilo(t)
+		f.routes["POST "+path] = hangUp
+		if err := create(t.Context(), api, true); err == nil || errors.Is(err, ErrCreateOutcomeUnknown) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("reply cut short", func(t *testing.T) {
+		f, api := newFakeMilo(t)
+		f.on(http.MethodPost, path, http.StatusCreated, `{"metadata":`)
+		if err := create(t.Context(), api, false); !errors.Is(err, ErrCreateOutcomeUnknown) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("interrupted while waiting", func(t *testing.T) {
+		f, api := newFakeMilo(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) }) // runs before the server closes
+		f.routes["POST "+path] = func(http.ResponseWriter, []byte) { cancel(); <-release }
+		err := create(ctx, api, false)
+		if !errors.Is(err, ErrCreateOutcomeUnknown) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("interrupted before sending", func(t *testing.T) {
+		_, api := newFakeMilo(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := create(ctx, api, false); err == nil || errors.Is(err, ErrCreateOutcomeUnknown) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("can't connect", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		srv.Close()
+		if err := create(t.Context(), &API{Server: srv.URL, UserID: testUser, HTTP: srv.Client()}, false); err == nil || errors.Is(err, ErrCreateOutcomeUnknown) {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }
 
 func TestWaitForRoles(t *testing.T) {

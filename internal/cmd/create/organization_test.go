@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ type fakeOrgAPI struct {
 	account      *orgsetup.AccountState
 	userTermsErr error
 	orgTermsErr  error
+	createErr    error
 	// acknowledged means the person has acknowledged the current Privacy
 	// Policy; otherwise no revision is in effect.
 	acknowledged bool
@@ -48,6 +50,9 @@ func (f *fakeOrgAPI) CreateOrganization(_ context.Context, displayName string, c
 	f.callsInOrder = append(f.callsInOrder, "create")
 	f.created = append(f.created, displayName)
 	f.contact, f.dryRun = contact, dryRun
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
 	name := f.createdName
 	if dryRun {
 		name = ""
@@ -396,6 +401,62 @@ func TestCreateOrganizationFinishCommandKeepsSession(t *testing.T) {
 	}
 }
 
+func TestCreateOrganizationOutcomeUnknown(t *testing.T) {
+	unknown := fmt.Errorf("%w: connection reset", orgsetup.ErrCreateOutcomeUnknown)
+
+	t.Run("reply lost", func(t *testing.T) {
+		o := completeOptions()
+		o.acceptTerms = true
+		s, _, _ := streams("")
+		err := o.run(t.Context(), &fakeOrgAPI{createErr: unknown}, readyCheck("Ready"), "", s, false)
+		if err == nil || !strings.Contains(err.Error(), "We don't know if organization") || !strings.Contains(err.Error(), "datumctl get organizations") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("server error without a message", func(t *testing.T) {
+		o := completeOptions()
+		o.acceptTerms = true
+		s, _, _ := streams("")
+		failed := fmt.Errorf("%w: %w", orgsetup.ErrCreateOutcomeUnknown, &orgsetup.StatusError{StatusCode: 502})
+		err := o.run(t.Context(), &fakeOrgAPI{createErr: failed}, readyCheck("Ready"), "", s, false)
+		if err == nil || !strings.Contains(err.Error(), "(HTTP 502).\n") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("server error", func(t *testing.T) {
+		o := completeOptions()
+		o.acceptTerms = true
+		s, _, _ := streams("")
+		failed := fmt.Errorf("%w: %w", orgsetup.ErrCreateOutcomeUnknown,
+			&orgsetup.StatusError{StatusCode: 500, Body: `{"kind":"Status","message":"webhook timed out"}`})
+		err := o.run(t.Context(), &fakeOrgAPI{createErr: failed}, readyCheck("Ready"), "", s, false)
+		if err == nil || !strings.Contains(err.Error(), "webhook timed out") || strings.Contains(err.Error(), "didn't arrive") ||
+			!strings.Contains(err.Error(), "datumctl get organizations") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("interrupted", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		o := completeOptions()
+		o.acceptTerms = true
+		s, _, errOut := streams("")
+		err := o.run(ctx, &fakeOrgAPI{createErr: unknown}, readyCheck("Ready"), "", s, false)
+		if !errors.Is(err, context.Canceled) || !strings.Contains(errOut.String(), "datumctl get organizations") {
+			t.Fatalf("err = %v, stderr %q", err, errOut.String())
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		o := completeOptions()
+		o.acceptTerms = true
+		s, _, errOut := streams("")
+		err := o.run(t.Context(), &fakeOrgAPI{createErr: errors.New("country isn't valid")}, readyCheck("Ready"), "", s, false)
+		if err == nil || strings.Contains(err.Error()+errOut.String(), "get organizations") {
+			t.Fatalf("err = %v, stderr %q", err, errOut.String())
+		}
+	})
+}
+
 func TestCreateOrganizationInterruptedAtPrompt(t *testing.T) {
 	in, w := io.Pipe()
 	defer w.Close()
@@ -418,5 +479,17 @@ func TestNextStepKeepsSession(t *testing.T) {
 	got := nextStep(onboarding.Result{State: onboarding.Complete, OrgID: "org-abc12"})
 	if want := "'datumctl auth switch sam@acme.example@api.datum.net' and then 'datumctl ctx use org-abc12'"; !strings.Contains(got, want) {
 		t.Errorf("got %q, want it to contain %q", got, want)
+	}
+}
+
+func TestCreateOrganizationInterruptedWhileRecording(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	o := completeOptions()
+	o.acceptTerms = true
+	s, _, errOut := streams("")
+	err := o.run(ctx, &fakeOrgAPI{createdName: "org-abc12", orgTermsErr: context.Canceled}, readyCheck("Ready"), "", s, false)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(errOut.String(), "datumctl terms accept --organization org-abc12") {
+		t.Fatalf("err = %v, stderr %q", err, errOut.String())
 	}
 }
