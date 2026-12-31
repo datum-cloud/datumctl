@@ -41,7 +41,7 @@ type api interface {
 	Memberships(ctx context.Context) ([]resourcemanagerv1alpha1.OrganizationMembership, error)
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
 	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, privacy bool) ([]orgsetup.Acceptance, error)
+	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
 }
 
 var newAPI = func(ctx context.Context) (api, error) {
@@ -230,9 +230,10 @@ func (r responder) accept(ctx context.Context, ref string) error {
 	// As in the portal, joining your first organization means agreeing to
 	// the terms. The Privacy Policy is left out for someone who has already
 	// acknowledged it.
-	firstOrg, privacy := len(memberships) == 0, true
+	firstOrg := len(memberships) == 0
+	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	if firstOrg && !r.acceptTerms {
-		privacy, err = r.api.NeedsPrivacyAcknowledgement(ctx, true)
+		docs.Privacy, err = r.api.NeedsPrivacyAcknowledgement(ctx, true)
 		if err != nil {
 			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't check which terms you need to agree to.",
 				"Try again in a moment.", err)
@@ -240,9 +241,9 @@ func (r responder) accept(ctx context.Context, ref string) error {
 		if !r.interactive {
 			return customerrors.NewUserErrorWithHint(
 				"Joining your first organization means agreeing to Datum's terms.",
-				orgsetup.JoinTermsText(privacy)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+				orgsetup.JoinTermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
-		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText(privacy), inv.OrganizationName)
+		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText(docs), inv.OrganizationName)
 		line, _ := bufio.NewReader(r.in).ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			return customerrors.NewUserError("Not joined: you need to agree to the terms first.")
@@ -253,7 +254,7 @@ func (r responder) accept(ctx context.Context, ref string) error {
 		// Record the agreement before joining: once they're a member,
 		// joining never asks again. The person agrees for themselves
 		// only, since they don't own the organization they're joining.
-		if _, err := r.api.RecordUserTermsAcceptance(ctx, privacy); err != nil {
+		if _, err := r.api.RecordUserTermsAcceptance(ctx, docs); err != nil {
 			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't record your response to Datum's terms.",
 				"Try again in a moment.", err)
 		}

@@ -18,27 +18,42 @@ const (
 	PrivacyPolicyURL  = "https://datum.net/privacy-policy"
 )
 
-// TermsText is what a person agrees to when they create an organization. The
-// Terms of Service are agreed to, while the Privacy Policy is only
-// acknowledged. Leave privacy out when NeedsPrivacyAcknowledgement says so.
+// Documents says which documents a person is asked about. Only those are
+// recorded.
+type Documents struct {
+	Terms   bool
+	Privacy bool
+}
+
+// TermsText is the sentence a person answers when they create an organization
+// or run 'datumctl terms accept'. The Terms of Service are agreed to, while the
+// Privacy Policy is only acknowledged.
 //
 // People are signed up to the emails automatically, so the sentence must keep
 // saying so until that becomes a separate choice.
-func TermsText(privacy bool) string {
-	if !privacy {
+func TermsText(docs Documents) string {
+	switch {
+	case !docs.Privacy:
 		return fmt.Sprintf(
 			"By continuing, you agree to Datum's Terms of Service (%s), and to receive periodic emails with updates.",
 			TermsOfServiceURL)
+	case !docs.Terms:
+		return fmt.Sprintf(
+			"By continuing, you acknowledge Datum's Privacy Policy (%s), and agree to receive periodic emails with updates.",
+			PrivacyPolicyURL)
+	default:
+		return fmt.Sprintf(
+			"By continuing, you agree to Datum's Terms of Service (%s), acknowledge its Privacy Policy (%s), and agree to receive periodic emails with updates.",
+			TermsOfServiceURL, PrivacyPolicyURL)
 	}
-	return fmt.Sprintf(
-		"By continuing, you agree to Datum's Terms of Service (%s), acknowledge its Privacy Policy (%s), and agree to receive periodic emails with updates.",
-		TermsOfServiceURL, PrivacyPolicyURL)
 }
 
-// JoinTermsText is what a person agrees to when they join their first
-// organization.
-func JoinTermsText(privacy bool) string {
-	if !privacy {
+// JoinTermsText is the sentence a person answers when they join their first
+// organization. It names the Terms of Service because the portal's join page
+// does. No acceptance of the Terms is stored for someone joining, because an
+// owner accepts them for the organization.
+func JoinTermsText(docs Documents) string {
+	if !docs.Privacy {
 		return fmt.Sprintf("By joining, you agree to Datum's Terms of Service (%s).", TermsOfServiceURL)
 	}
 	return fmt.Sprintf(
@@ -136,23 +151,22 @@ type currentRevision struct {
 }
 
 // currentRevisions returns the current Terms of Service and Privacy Policy
-// revisions that require acceptance, leaving out the Privacy Policy unless
-// privacy is set. There are none, without error, when the agreements API isn't
+// revisions that require acceptance, limited to docs. There are none, without error, when the agreements API isn't
 // served or no revision is in effect yet.
-func (a *API) currentRevisions(ctx context.Context, privacy bool) ([]currentRevision, error) {
-	var docs struct {
+func (a *API) currentRevisions(ctx context.Context, docs Documents) ([]currentRevision, error) {
+	var list struct {
 		Items []document `json:"items"`
 	}
-	if err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documents"), "", nil, &docs); err != nil {
+	if err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documents"), "", nil, &list); err != nil {
 		if IsStatus(err, http.StatusNotFound) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("list agreement documents: %w", err)
 	}
 	var revisions []currentRevision
-	for _, doc := range docs.Items {
-		named := doc.Spec.DocumentType == termsOfServiceType || (privacy && doc.Spec.DocumentType == privacyPolicyType)
-		if !named || !doc.Spec.RequiresAcceptance || doc.Status.LatestRevisionRef == nil ||
+	for _, doc := range list.Items {
+		asked := (docs.Terms && doc.Spec.DocumentType == termsOfServiceType) || (docs.Privacy && doc.Spec.DocumentType == privacyPolicyType)
+		if !asked || !doc.Spec.RequiresAcceptance || doc.Status.LatestRevisionRef == nil ||
 			(doc.Spec.AppliesTo != nil && len(doc.Spec.AppliesTo.Organizations) > 0) {
 			continue
 		}
@@ -174,13 +188,13 @@ func (a *API) userSubject() subjectRef {
 // revision. While no revision is in effect there's no record to check, so it
 // returns fallback.
 func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error) {
-	revisions, err := a.currentRevisions(ctx, true)
+	revisions, err := a.currentRevisions(ctx, Documents{Privacy: true})
 	if err != nil {
 		return false, err
 	}
 	subject, inEffect := a.userSubject(), false
 	for _, rev := range revisions {
-		if rev.documentType != privacyPolicyType || !rev.expects(subject) {
+		if !rev.expects(subject) {
 			continue
 		}
 		inEffect = true
@@ -198,27 +212,26 @@ func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (b
 
 // RecordUserTermsAcceptance records that the signed-in user accepted, on their
 // own behalf, the current documents that ask for a user's acceptance. It needs
-// no organization, so record it before creating or joining one. Set privacy
-// only when the person was shown the Privacy Policy.
+// no organization, so record it before creating or joining one. docs is what
+// the person was asked about.
 //
 // It returns the acceptances it recorded, including ones that already
 // existed. It records nothing, without error, when the agreements API isn't
 // served or no document asks for a user's acceptance.
-func (a *API) RecordUserTermsAcceptance(ctx context.Context, privacy bool) ([]Acceptance, error) {
-	return a.recordTermsAcceptance(ctx, a.userSubject(), privacy)
+func (a *API) RecordUserTermsAcceptance(ctx context.Context, docs Documents) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, a.userSubject(), docs)
 }
 
 // RecordOrganizationTermsAcceptance records that the signed-in user accepted,
 // on organization's behalf, the current documents that ask for an
 // organization's acceptance. It needs the organization's owner role, so call
-// it once the role has been applied. Set privacy only when the person was
-// shown the Privacy Policy.
-func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string, privacy bool) ([]Acceptance, error) {
-	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization}, privacy)
+// it once the role has been applied. docs is what the person was asked about.
+func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs Documents) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization}, docs)
 }
 
-func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef, privacy bool) ([]Acceptance, error) {
-	revisions, err := a.currentRevisions(ctx, privacy)
+func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef, docs Documents) ([]Acceptance, error) {
+	revisions, err := a.currentRevisions(ctx, docs)
 	if err != nil {
 		return nil, err
 	}

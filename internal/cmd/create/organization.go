@@ -115,7 +115,7 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 	f.StringVar(&o.contact.Address.PostalCode, "postal-code", "", "Postal or ZIP code")
 	f.StringVar(&o.contact.Address.Country, "country", "", "Two-letter country code, such as US or GB")
 	f.BoolVar(&o.acceptTerms, "accept-terms", false,
-		"Agree to Datum's Terms of Service and acknowledge its Privacy Policy. Agents: only after showing the person "+orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
+		"Agree to Datum's Terms of Service and to periodic emails with updates, and acknowledge its Privacy Policy. Agents: only after showing the person "+orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
 	f.BoolVar(&o.dryRun, "dry-run", false, "Check the request with the server without creating anything")
 	f.StringVarP(&o.output, "output", "o", "", "Output format: json, yaml or name")
 	return cmd
@@ -131,8 +131,8 @@ type organizationAPI interface {
 	SaveCountry(ctx context.Context, country string) error
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
 	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, privacy bool) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, privacy bool) ([]orgsetup.Acceptance, error)
+	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
 	orgsetup.AccountReader
 }
 
@@ -181,11 +181,11 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	// own agreement. The Privacy Policy is the person's own, so they're asked
 	// only until they've acknowledged it. A dry run creates nothing to agree
 	// for. --accept-terms covers both documents.
-	privacy := true
+	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	if !o.acceptTerms && !o.dryRun {
 		// Before a Privacy Policy revision is in effect nothing records who
 		// has seen it, so ask with the first organization only.
-		privacy, err = api.NeedsPrivacyAcknowledgement(ctx, firstOrg)
+		docs.Privacy, err = api.NeedsPrivacyAcknowledgement(ctx, firstOrg)
 		if err != nil {
 			return customerrors.WrapUserErrorWithHint(
 				"No organization created: we couldn't check which terms you need to agree to.",
@@ -194,10 +194,10 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		if !interactive || o.output != "" {
 			return customerrors.NewUserErrorWithHint(
 				"Creating an organization means agreeing to Datum's terms.",
-				orgsetup.TermsText(privacy)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
+				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
 			)
 		}
-		if !confirmTerms(streams.In, streams.ErrOut, privacy) {
+		if !confirmTerms(streams.In, streams.ErrOut, docs) {
 			return customerrors.NewUserError("No organization created: you need to agree to the terms first.")
 		}
 	}
@@ -205,7 +205,7 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	if !o.dryRun {
 		// Record the person's own part first: it needs no organization, so
 		// if it fails nothing has been created.
-		if _, err := api.RecordUserTermsAcceptance(ctx, privacy); err != nil {
+		if _, err := api.RecordUserTermsAcceptance(ctx, docs); err != nil {
 			return customerrors.WrapUserErrorWithHint(
 				"No organization created: we couldn't record your response to Datum's terms.",
 				"Try again in a moment.", err)
@@ -247,7 +247,7 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but setup stopped before your agreement to the Terms of Service was recorded for it.\nTo finish, run '%s'.\n", displayName, orgID, finish)
 		return rolesErr
 	default:
-		if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, privacy); err != nil {
+		if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, docs); err != nil {
 			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run '%s'.\n", displayName, orgID, err, finish)
 		}
 	}
@@ -271,8 +271,8 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 }
 
 // confirmTerms shows what the person agrees to and reads a y/N answer.
-func confirmTerms(in io.Reader, out io.Writer, privacy bool) bool {
-	fmt.Fprintf(out, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(privacy))
+func confirmTerms(in io.Reader, out io.Writer, docs orgsetup.Documents) bool {
+	fmt.Fprintf(out, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":

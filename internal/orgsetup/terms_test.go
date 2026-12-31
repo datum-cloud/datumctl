@@ -28,14 +28,14 @@ func TestRecordTermsAcceptance(t *testing.T) {
 		`{"spec":{"version":"v1.0.0","expectedSubjectKinds":[{"apiGroup":"iam.miloapis.com","kind":"User"}]}}`)
 	f.on(http.MethodPost, agreements+"/documentacceptances", http.StatusCreated, `{}`)
 
-	got, err := api.RecordUserTermsAcceptance(t.Context(), true)
+	got, err := api.RecordUserTermsAcceptance(t.Context(), Documents{Terms: true, Privacy: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].Document != "Privacy Policy" || !got[0].Acknowledged {
 		t.Fatalf("recorded %v, want only the privacy policy for the user", got)
 	}
-	got, err = api.RecordOrganizationTermsAcceptance(t.Context(), "org-abc12", false)
+	got, err = api.RecordOrganizationTermsAcceptance(t.Context(), "org-abc12", Documents{Terms: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestRecordTermsAcceptance(t *testing.T) {
 func TestRecordTermsAcceptanceSkips(t *testing.T) {
 	t.Run("agreements API not served", func(t *testing.T) {
 		_, api := newFakeMilo(t)
-		got, err := api.RecordUserTermsAcceptance(t.Context(), true)
+		got, err := api.RecordUserTermsAcceptance(t.Context(), Documents{Terms: true, Privacy: true})
 		if err != nil || got != nil {
 			t.Fatalf("got %v, %v", got, err)
 		}
@@ -89,7 +89,7 @@ func TestRecordTermsAcceptanceSkips(t *testing.T) {
 		f.on(http.MethodGet, agreements+"/documentrevisions/privacy-policy-v1-0-0", http.StatusOK,
 			`{"spec":{"version":"v1.0.0","expectedSubjectKinds":[{"apiGroup":"iam.miloapis.com","kind":"User"}]}}`)
 		f.on(http.MethodPost, agreements+"/documentacceptances", http.StatusConflict, `{"kind":"Status","reason":"AlreadyExists"}`)
-		got, err := api.RecordUserTermsAcceptance(t.Context(), true)
+		got, err := api.RecordUserTermsAcceptance(t.Context(), Documents{Terms: true, Privacy: true})
 		if err != nil || len(got) != 1 {
 			t.Fatalf("got %v, %v", got, err)
 		}
@@ -102,7 +102,7 @@ func TestRecordTermsAcceptanceSkips(t *testing.T) {
 		   "status":{"latestRevisionRef":{"name":"terms-of-service-v2-0-0","version":"v2.0.0"}}}]}`)
 		f.on(http.MethodGet, agreements+"/documentrevisions/terms-of-service-v2-0-0", http.StatusOK,
 			`{"spec":{"version":"v2.0.0","expectedSubjectKinds":[{"apiGroup":"resourcemanager.miloapis.com","kind":"Organization"}]}}`)
-		got, err := api.RecordUserTermsAcceptance(t.Context(), true)
+		got, err := api.RecordUserTermsAcceptance(t.Context(), Documents{Terms: true, Privacy: true})
 		if err != nil || len(got) != 0 || len(f.find(http.MethodPost, "/documentacceptances")) != 0 {
 			t.Fatalf("got %v, %v", got, err)
 		}
@@ -111,10 +111,11 @@ func TestRecordTermsAcceptanceSkips(t *testing.T) {
 
 func TestTermsText(t *testing.T) {
 	for name, tt := range map[string]struct{ got, want string }{
-		"create":                       {TermsText(true), "By continuing, you agree to Datum's Terms of Service (https://datum.net/terms-of-service), acknowledge its Privacy Policy (https://datum.net/privacy-policy), and agree to receive periodic emails with updates."},
-		"create, privacy acknowledged": {TermsText(false), "By continuing, you agree to Datum's Terms of Service (https://datum.net/terms-of-service), and to receive periodic emails with updates."},
-		"join":                         {JoinTermsText(true), "By joining, you agree to Datum's Terms of Service (https://datum.net/terms-of-service) and acknowledge its Privacy Policy (https://datum.net/privacy-policy)."},
-		"join, privacy acknowledged":   {JoinTermsText(false), "By joining, you agree to Datum's Terms of Service (https://datum.net/terms-of-service)."},
+		"create":                       {TermsText(Documents{Terms: true, Privacy: true}), "By continuing, you agree to Datum's Terms of Service (https://datum.net/terms-of-service), acknowledge its Privacy Policy (https://datum.net/privacy-policy), and agree to receive periodic emails with updates."},
+		"create, privacy acknowledged": {TermsText(Documents{Terms: true}), "By continuing, you agree to Datum's Terms of Service (https://datum.net/terms-of-service), and to receive periodic emails with updates."},
+		"privacy only":                 {TermsText(Documents{Privacy: true}), "By continuing, you acknowledge Datum's Privacy Policy (https://datum.net/privacy-policy), and agree to receive periodic emails with updates."},
+		"join":                         {JoinTermsText(Documents{Terms: true, Privacy: true}), "By joining, you agree to Datum's Terms of Service (https://datum.net/terms-of-service) and acknowledge its Privacy Policy (https://datum.net/privacy-policy)."},
+		"join, privacy acknowledged":   {JoinTermsText(Documents{Terms: true}), "By joining, you agree to Datum's Terms of Service (https://datum.net/terms-of-service)."},
 	} {
 		if tt.got != tt.want {
 			t.Errorf("%s:\n got %q\nwant %q", name, tt.got, tt.want)
@@ -171,7 +172,7 @@ func TestRecordLeavesOutUnshownPrivacyPolicy(t *testing.T) {
 	   "status":{"latestRevisionRef":{"name":"privacy-policy-v1-0-0","version":"v1.0.0"}}}]}`)
 	f.on(http.MethodGet, agreements+"/documentrevisions/privacy-policy-v1-0-0", http.StatusOK,
 		`{"spec":{"version":"v1.0.0","expectedSubjectKinds":[{"apiGroup":"iam.miloapis.com","kind":"User"}]}}`)
-	got, err := api.RecordUserTermsAcceptance(t.Context(), false)
+	got, err := api.RecordUserTermsAcceptance(t.Context(), Documents{Terms: true})
 	if err != nil || len(got) != 0 || len(f.find(http.MethodPost, "/documentacceptances")) != 0 {
 		t.Fatalf("got %v, %v", got, err)
 	}

@@ -20,8 +20,8 @@ import (
 // api is what the command needs; tests swap in a fake.
 type api interface {
 	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, privacy bool) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, privacy bool) ([]orgsetup.Acceptance, error)
+	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
 }
 
 var newAPI = func(ctx context.Context) (api, error) {
@@ -76,40 +76,42 @@ func acceptCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.organization, "organization", "", "Also agree on behalf of this organization, which you must own")
 	cmd.Flags().BoolVar(&o.acceptTerms, "accept-terms", false,
-		"Agree to Datum's Terms of Service and acknowledge its Privacy Policy. Agents: only after showing the person "+
+		"Acknowledge Datum's Privacy Policy, agree to periodic emails with updates and, with --organization, agree to its Terms of Service. Agents: only after showing the person "+
 			orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
 	return cmd
 }
 
 func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut io.Writer, interactive bool) error {
-	privacy := true
+	// The Terms bind an organization, so without one there's only the Privacy
+	// Policy to ask about.
+	docs := orgsetup.Documents{Terms: o.organization != "", Privacy: true}
 	if !o.acceptTerms {
 		if o.organization != "" {
 			// The person is here for the organization's agreement, so don't
 			// ask again about a Privacy Policy they've acknowledged.
 			var err error
-			if privacy, err = a.NeedsPrivacyAcknowledgement(ctx, true); err != nil {
+			if docs.Privacy, err = a.NeedsPrivacyAcknowledgement(ctx, true); err != nil {
 				return customerrors.WrapUserErrorWithHint("Nothing recorded: we couldn't check which terms you need to agree to.", "Try again in a moment.", err)
 			}
 		}
 		if !interactive {
 			return customerrors.NewUserErrorWithHint(
-				"Agreeing to Datum's terms needs your confirmation.",
-				orgsetup.TermsText(privacy)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+				"Recording your response to Datum's terms needs your confirmation.",
+				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
-		fmt.Fprintf(errOut, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(privacy))
+		fmt.Fprintf(errOut, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			return customerrors.NewUserError("Nothing recorded: you didn't agree.")
 		}
 	}
 
-	recorded, err := a.RecordUserTermsAcceptance(ctx, privacy)
+	recorded, err := a.RecordUserTermsAcceptance(ctx, docs)
 	if err != nil {
 		return customerrors.WrapUserErrorWithHint("We couldn't record your response to Datum's terms.", "Try again in a moment.", err)
 	}
 	if o.organization != "" {
-		forOrg, err := a.RecordOrganizationTermsAcceptance(ctx, o.organization, privacy)
+		forOrg, err := a.RecordOrganizationTermsAcceptance(ctx, o.organization, docs)
 		recorded = append(recorded, forOrg...)
 		if err != nil {
 			return customerrors.WrapUserErrorWithHint(

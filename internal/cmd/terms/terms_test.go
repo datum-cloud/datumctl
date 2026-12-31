@@ -20,15 +20,15 @@ func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, fallback bool) 
 	return !f.acknowledged && fallback, nil
 }
 
-func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, privacy bool) ([]orgsetup.Acceptance, error) {
-	if !privacy {
+func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
+	if !docs.Privacy {
 		return nil, nil
 	}
 	f.recorded = append(f.recorded, "me")
 	return []orgsetup.Acceptance{{Document: "Privacy Policy", Subject: "User/12345", Acknowledged: true}}, nil
 }
 
-func (f *fakeAPI) RecordOrganizationTermsAcceptance(_ context.Context, org string, _ bool) ([]orgsetup.Acceptance, error) {
+func (f *fakeAPI) RecordOrganizationTermsAcceptance(_ context.Context, org string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
 	f.recorded = append(f.recorded, org)
 	if f.orgErr != nil {
 		return nil, f.orgErr
@@ -44,8 +44,9 @@ func TestAcceptNeedsAgreement(t *testing.T) {
 		t.Fatalf("err %v, recorded %v", err, a.recorded)
 	}
 
+	// Without an organization the Terms aren't recorded, so don't ask about them.
 	err = acceptOptions{}.run(t.Context(), a, strings.NewReader("n\n"), &out, &errOut, true)
-	if err == nil || len(a.recorded) != 0 || !strings.Contains(errOut.String(), orgsetup.TermsText(true)) {
+	if err == nil || len(a.recorded) != 0 || !strings.Contains(errOut.String(), orgsetup.TermsText(orgsetup.Documents{Privacy: true})) || strings.Contains(errOut.String(), "Terms of Service") {
 		t.Fatalf("err %v, recorded %v, stderr %q", err, a.recorded, errOut.String())
 	}
 }
@@ -69,7 +70,7 @@ func TestAcceptForOrganizationLeavesOutAcknowledgedPrivacyPolicy(t *testing.T) {
 	if err := (acceptOptions{organization: "org-abc12"}).run(t.Context(), a, strings.NewReader("y\n"), &bytes.Buffer{}, &errOut, true); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(a.recorded, ",") != "org-abc12" || !strings.Contains(errOut.String(), orgsetup.TermsText(false)) {
+	if strings.Join(a.recorded, ",") != "org-abc12" || !strings.Contains(errOut.String(), orgsetup.TermsText(orgsetup.Documents{Terms: true})) {
 		t.Errorf("recorded %v, stderr %q", a.recorded, errOut.String())
 	}
 }

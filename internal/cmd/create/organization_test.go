@@ -68,15 +68,15 @@ func (f *fakeOrgAPI) NeedsPrivacyAcknowledgement(_ context.Context, fallback boo
 	return !f.acknowledged && fallback, f.privacyErr
 }
 
-func (f *fakeOrgAPI) RecordUserTermsAcceptance(_ context.Context, privacy bool) ([]orgsetup.Acceptance, error) {
-	f.privacy = append(f.privacy, privacy)
+func (f *fakeOrgAPI) RecordUserTermsAcceptance(_ context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
+	f.privacy = append(f.privacy, docs.Privacy)
 	f.callsInOrder = append(f.callsInOrder, "userterms")
 	f.termsFor = append(f.termsFor, "me")
 	return nil, f.userTermsErr
 }
 
-func (f *fakeOrgAPI) RecordOrganizationTermsAcceptance(_ context.Context, org string, privacy bool) ([]orgsetup.Acceptance, error) {
-	f.privacy = append(f.privacy, privacy)
+func (f *fakeOrgAPI) RecordOrganizationTermsAcceptance(_ context.Context, org string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
+	f.privacy = append(f.privacy, docs.Privacy)
 	f.callsInOrder = append(f.callsInOrder, "orgterms")
 	f.termsFor = append(f.termsFor, org)
 	return nil, f.orgTermsErr
@@ -163,7 +163,7 @@ func TestCreateFirstOrganizationInteractive(t *testing.T) {
 		if err := completeOptions().run(t.Context(), api, readyCheck("Ready"), "My Org", s, true); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(errOut.String(), orgsetup.TermsText(true)) || api.created[0] != "My Org" || len(api.termsFor) != 2 {
+		if !strings.Contains(errOut.String(), orgsetup.TermsText(orgsetup.Documents{Terms: true, Privacy: true})) || api.created[0] != "My Org" || len(api.termsFor) != 2 {
 			t.Errorf("stderr %q, created %v, terms %v", errOut.String(), api.created, api.termsFor)
 		}
 	})
@@ -183,7 +183,7 @@ func TestCreateLaterOrganizationNeedsTerms(t *testing.T) {
 	api := &fakeOrgAPI{createdName: "org-xyz99", memberships: someMembership}
 	s, _, _ := streams("")
 	err := completeOptions().run(t.Context(), api, readyCheck("Ready"), "", s, false)
-	if err == nil || !strings.Contains(err.Error(), orgsetup.TermsText(false)) || !strings.Contains(err.Error(), "--accept-terms") {
+	if err == nil || !strings.Contains(err.Error(), orgsetup.TermsText(orgsetup.Documents{Terms: true})) || !strings.Contains(err.Error(), "--accept-terms") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(api.created) != 0 || len(api.termsFor) != 0 {
@@ -224,7 +224,7 @@ func TestCreateOrganizationAsksForPrivacyOnce(t *testing.T) {
 			if err := completeOptions().run(t.Context(), tt.api, readyCheck("Ready"), "", s, true); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(errOut.String(), orgsetup.TermsText(false)) || strings.Contains(errOut.String(), "Privacy Policy") {
+			if !strings.Contains(errOut.String(), orgsetup.TermsText(orgsetup.Documents{Terms: true})) || strings.Contains(errOut.String(), "Privacy Policy") {
 				t.Errorf("stderr %q", errOut.String())
 			}
 			if strings.Join(tt.api.termsFor, ",") != "me,org-xyz99" || tt.api.privacy[0] || tt.api.privacy[1] {

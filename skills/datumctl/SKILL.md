@@ -38,8 +38,9 @@ commands directly.
   `--accept-terms` every time, not only for a person's first organization.
   The flag says the person agrees to Datum's Terms of Service
   (https://datum.net/terms-of-service) for that organization and acknowledges
-  its Privacy Policy (https://datum.net/privacy-policy). Show the person both
-  links and ask before each create. Don't reuse an earlier answer.
+  its Privacy Policy (https://datum.net/privacy-policy), and that they get
+  periodic emails with updates. Show the person both links, tell them about
+  the emails, and ask before each create. Don't reuse an earlier answer.
   If the account is under review or suspended, tell the person and stop.
 - If create organization warns that the agreement isn't recorded, the
   organization already exists, so don't create it again. Run the

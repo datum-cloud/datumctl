@@ -71,8 +71,8 @@ func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, fallback bool) 
 	return !f.acknowledged && fallback, nil
 }
 
-func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, privacy bool) ([]orgsetup.Acceptance, error) {
-	f.privacy = append(f.privacy, privacy)
+func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
+	f.privacy = append(f.privacy, docs.Privacy)
 	f.calls = append(f.calls, "terms")
 	f.termsFor = append(f.termsFor, "me")
 	return nil, f.termsErr
@@ -134,7 +134,7 @@ func TestAcceptInteractive(t *testing.T) {
 	if err := r.accept(t.Context(), "inv-1"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(true)) || len(a.responded) != 1 {
+	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(orgsetup.Documents{Terms: true, Privacy: true})) || len(a.responded) != 1 {
 		t.Errorf("stderr %q, responded %v", errOut.String(), a.responded)
 	}
 }
@@ -145,7 +145,7 @@ func TestAcceptLeavesOutAcknowledgedPrivacyPolicy(t *testing.T) {
 	if err := r.accept(t.Context(), "inv-1"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(false)) || strings.Contains(errOut.String(), "Privacy Policy") ||
+	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(orgsetup.Documents{Terms: true})) || strings.Contains(errOut.String(), "Privacy Policy") ||
 		len(a.privacy) != 1 || a.privacy[0] {
 		t.Errorf("stderr %q, privacy %v", errOut.String(), a.privacy)
 	}
