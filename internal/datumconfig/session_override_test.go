@@ -214,3 +214,33 @@ func TestOverrideContextNeedsOverride(t *testing.T) {
 		t.Errorf("overrideContext = %+v, want nil without an override", got)
 	}
 }
+
+func TestSuggestCommand(t *testing.T) {
+	t.Cleanup(ClearSessionOverride)
+	for _, tt := range []struct {
+		session string
+		source  SessionOverrideSource
+		want    string
+	}{
+		{"", "", "datumctl get organizations"},
+		{"alex+ci@acme.example@api.datum.net", SessionOverrideFromFlag, "datumctl --session alex+ci@acme.example@api.datum.net get organizations"},
+		{"alex@acme.example@api.datum.net", SessionOverrideFromEnv, "datumctl --session alex@acme.example@api.datum.net get organizations"},
+		{"o'neil@acme.example@api.datum.net", SessionOverrideFromFlag, `datumctl --session 'o'\''neil@acme.example@api.datum.net' get organizations`},
+	} {
+		SetSessionOverride(tt.session, tt.source)
+		if got := SuggestCommand("get organizations"); got != tt.want {
+			t.Errorf("session %q:\n got %s\nwant %s", tt.session, got, tt.want)
+		}
+	}
+}
+
+func TestSuggestUseContext(t *testing.T) {
+	t.Cleanup(ClearSessionOverride)
+	if got, want := SuggestUseContext("org-abc12"), "'datumctl ctx use org-abc12'"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	SetSessionOverride("alex@acme.example@api.datum.net", SessionOverrideFromFlag)
+	if got, want := SuggestUseContext("org-abc12"), "'datumctl auth switch alex@acme.example@api.datum.net' and then 'datumctl ctx use org-abc12'"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}

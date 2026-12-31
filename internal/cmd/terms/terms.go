@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/kubectl/pkg/util/templates"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
@@ -116,7 +117,7 @@ func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut
 		if err != nil {
 			return customerrors.WrapUserErrorWithHint(
 				fmt.Sprintf("We couldn't record that you agreed to the terms on behalf of %s.", o.organization),
-				"You need to own the organization, and your access to it must be set up. Check with 'datumctl get organizations "+o.organization+"', then try again.", err)
+				"You need to own the organization, and your access to it must be set up. Check with '"+datumconfig.SuggestCommand("get organizations "+o.organization)+"', then try again.", err)
 		}
 	}
 

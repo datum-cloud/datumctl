@@ -15,6 +15,7 @@ import (
 	"k8s.io/cli-runtime/pkg/printers"
 	"k8s.io/kubectl/pkg/util/templates"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/onboarding"
 	"go.datum.net/datumctl/internal/orgsetup"
@@ -239,7 +240,9 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	// Agreeing on the organization's behalf needs its owner role. The
 	// organization exists by now, so if this fails say how to finish rather
 	// than leave the person to create a second one.
-	finish := fmt.Sprintf("datumctl terms accept --organization %s --accept-terms", orgID)
+	finish := datumconfig.SuggestCommand(fmt.Sprintf("terms accept --organization %s --accept-terms", orgID))
+	// The organization belongs to the session that created it.
+	inspect := datumconfig.SuggestCommand("get organizations " + orgID)
 	switch {
 	case errors.Is(rolesErr, orgsetup.ErrRolesTimeout):
 		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but your agreement to the Terms of Service isn't recorded for it yet, because your access isn't ready.\nTo finish, wait a minute and run '%s'.\n", displayName, orgID, finish)
@@ -258,12 +261,12 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 
 	fmt.Fprintf(streams.Out, "✓ Created organization %s (%s).\n", displayName, orgID)
 	if rolesErr != nil {
-		fmt.Fprintf(streams.Out, "Your access is still being set up. Check in a minute with 'datumctl get organizations %s'.\n", orgID)
+		fmt.Fprintf(streams.Out, "Your access is still being set up. Check in a minute with '%s'.\n", inspect)
 		return nil
 	}
 	result, err := check(ctx, orgID, displayName)
 	if err != nil {
-		fmt.Fprintf(streams.Out, "Check whether it's ready with 'datumctl get organizations %s'.\n", orgID)
+		fmt.Fprintf(streams.Out, "Check whether it's ready with '%s'.\n", inspect)
 		return nil
 	}
 	fmt.Fprintln(streams.Out, nextStep(result))
@@ -286,9 +289,9 @@ func confirmTerms(in io.Reader, out io.Writer, docs orgsetup.Documents) bool {
 func nextStep(r onboarding.Result) string {
 	switch {
 	case r.State == onboarding.Complete:
-		return fmt.Sprintf("It's ready. Switch to it with 'datumctl ctx use %s'.", r.OrgID)
+		return fmt.Sprintf("It's ready. Switch to it with %s.", datumconfig.SuggestUseContext(r.OrgID))
 	case r.Reason == resourcemanagerv1alpha1.OrganizationOnboardingCompleteReasonBillingAccountMissing:
-		return fmt.Sprintf("Its billing account isn't ready yet. Check again with 'datumctl get organizations %s', or finish setup in the portal: %s", r.OrgID, r.ActionURL)
+		return fmt.Sprintf("Its billing account isn't ready yet. Check again with '%s', or finish setup in the portal: %s", datumconfig.SuggestCommand("get organizations "+r.OrgID), r.ActionURL)
 	case r.Reason == resourcemanagerv1alpha1.OrganizationOnboardingCompleteReasonPaymentMethodNotReady:
 		return fmt.Sprintf("Next, add a payment method in the portal: %s", r.ActionURL)
 	default:

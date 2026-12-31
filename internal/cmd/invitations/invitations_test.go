@@ -10,6 +10,7 @@ import (
 
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	"go.datum.net/datumctl/internal/orgsetup"
 )
 
@@ -209,5 +210,41 @@ func TestAcceptStopsWhenTermsNotRecorded(t *testing.T) {
 	}
 	if len(a.responded) != 0 {
 		t.Fatal("joined without recording the terms")
+	}
+}
+
+func TestPrintedCommandsKeepSession(t *testing.T) {
+	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
+	t.Cleanup(datumconfig.ClearSessionOverride)
+	const session = "datumctl --session sam@acme.example@api.datum.net "
+
+	var list bytes.Buffer
+	if err := runList(t.Context(), &fakeAPI{invs: []orgsetup.Invitation{teamB}}, &list, ""); err != nil {
+		t.Fatal(err)
+	}
+	ready, readyOut, _ := newResponder(&fakeAPI{invs: []orgsetup.Invitation{teamB}}, "", false, true)
+	if err := ready.accept(t.Context(), "org-b"); err != nil {
+		t.Fatal(err)
+	}
+	waiting, waitingOut, _ := newResponder(&fakeAPI{invs: []orgsetup.Invitation{teamB}, rolesErr: orgsetup.ErrRolesTimeout}, "", false, true)
+	if err := waiting.accept(t.Context(), "org-b"); err != nil {
+		t.Fatal(err)
+	}
+	missing, _, _ := newResponder(&fakeAPI{}, "", false, true)
+	notFound := missing.accept(t.Context(), "org-b")
+	if notFound == nil {
+		t.Fatal("expected an error")
+	}
+
+	for _, tt := range []struct{ got, want string }{
+		{list.String(), session + "invitations accept"},
+		{list.String(), session + "invitations decline"},
+		{readyOut.String(), "'datumctl auth switch sam@acme.example@api.datum.net' and then 'datumctl ctx use org-b'"},
+		{waitingOut.String(), session + "get organizations org-b"},
+		{notFound.Error(), session + "invitations'"},
+	} {
+		if !strings.Contains(tt.got, tt.want) {
+			t.Errorf("got %q, want it to contain %q", tt.got, tt.want)
+		}
 	}
 }

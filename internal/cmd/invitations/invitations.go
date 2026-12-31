@@ -16,6 +16,7 @@ import (
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
 	"k8s.io/kubectl/pkg/util/templates"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
@@ -166,7 +167,9 @@ func runList(ctx context.Context, a api, out io.Writer, output string) error {
 	for _, inv := range invs {
 		fmt.Fprintf(out, "  %s\n", inv.Describe())
 	}
-	fmt.Fprintln(out, "\nJoin one with 'datumctl invitations accept <organization>', or decline it with 'datumctl invitations decline <organization>'.")
+	fmt.Fprintf(out, "\nJoin one with '%s', or decline it with '%s'.\n",
+		datumconfig.SuggestCommand("invitations accept <organization>"),
+		datumconfig.SuggestCommand("invitations decline <organization>"))
 	return nil
 }
 
@@ -206,7 +209,7 @@ func (r responder) find(ctx context.Context, email, ref string) (orgsetup.Invita
 	if !ok {
 		return orgsetup.Invitation{}, customerrors.NewUserErrorWithHint(
 			fmt.Sprintf("You have no pending invitation to %q.", ref),
-			"Run 'datumctl invitations' to see what you can join.")
+			"Run '"+datumconfig.SuggestCommand("invitations")+"' to see what you can join.")
 	}
 	return inv, nil
 }
@@ -268,13 +271,13 @@ func (r responder) accept(ctx context.Context, ref string) error {
 	err = r.api.WaitForRoles(ctx, inv.Organization, rolesTimeout, rolesInterval)
 	switch {
 	case errors.Is(err, orgsetup.ErrRolesTimeout):
-		fmt.Fprintf(r.out, "✓ Joined %s (%s). Your access is still being set up; check in a minute with 'datumctl get organizations %s'.\n",
-			inv.OrganizationName, inv.Organization, inv.Organization)
+		fmt.Fprintf(r.out, "✓ Joined %s (%s). Your access is still being set up; check in a minute with '%s'.\n",
+			inv.OrganizationName, inv.Organization, datumconfig.SuggestCommand("get organizations "+inv.Organization))
 		return nil
 	case err != nil:
 		return err
 	}
-	fmt.Fprintf(r.out, "✓ Joined %s (%s). Switch to it with 'datumctl ctx use %s'.\n", inv.OrganizationName, inv.Organization, inv.Organization)
+	fmt.Fprintf(r.out, "✓ Joined %s (%s). Switch to it with %s.\n", inv.OrganizationName, inv.Organization, datumconfig.SuggestUseContext(inv.Organization))
 	return nil
 }
 

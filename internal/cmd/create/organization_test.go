@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	"go.datum.net/datumctl/internal/onboarding"
 	"go.datum.net/datumctl/internal/orgsetup"
 )
@@ -373,5 +374,32 @@ func TestCreateOrganizationTermsRetryHint(t *testing.T) {
 	if !strings.Contains(errOut.String(), "Acme Labs (org-abc12) was created") || !strings.Contains(errOut.String(), "boom") || !strings.Contains(errOut.String(), "datumctl terms accept --organization org-abc12 --accept-terms") ||
 		!strings.Contains(out.String(), "Created organization") {
 		t.Errorf("stderr %q, out %q", errOut.String(), out.String())
+	}
+}
+
+func TestCreateOrganizationFinishCommandKeepsSession(t *testing.T) {
+	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
+	t.Cleanup(datumconfig.ClearSessionOverride)
+	for name, api := range map[string]*fakeOrgAPI{
+		"failed":      {createdName: "org-abc12", orgTermsErr: errors.New("boom")},
+		"timed out":   {createdName: "org-abc12", rolesErr: orgsetup.ErrRolesTimeout},
+		"interrupted": {createdName: "org-abc12", rolesErr: context.Canceled},
+	} {
+		o := completeOptions()
+		o.acceptTerms = true
+		s, _, errOut := streams("")
+		_ = o.run(t.Context(), api, readyCheck("Ready"), "", s, false)
+		if want := "datumctl --session sam@acme.example@api.datum.net terms accept --organization org-abc12 --accept-terms"; !strings.Contains(errOut.String(), want) {
+			t.Errorf("%s: stderr %q, want %q", name, errOut.String(), want)
+		}
+	}
+}
+
+func TestNextStepKeepsSession(t *testing.T) {
+	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
+	t.Cleanup(datumconfig.ClearSessionOverride)
+	got := nextStep(onboarding.Result{State: onboarding.Complete, OrgID: "org-abc12"})
+	if want := "'datumctl auth switch sam@acme.example@api.datum.net' and then 'datumctl ctx use org-abc12'"; !strings.Contains(got, want) {
+		t.Errorf("got %q, want it to contain %q", got, want)
 	}
 }
