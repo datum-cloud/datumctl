@@ -180,10 +180,9 @@ with `--organization` that you agree to the Terms of Service on behalf of an
 organization you own. If `datumctl create organization` warns that your
 agreement isn't recorded, the organization already exists: run the
 `datumctl terms accept` command it prints rather than creating it again. That
-command asks you about the version in effect when you run it. The create
-command still exits 0 then, unless you interrupt it, so scripts can run
-`datumctl terms accept --organization <organization> --accept-terms` after
-every create: repeating it is safe.
+command asks you about the version in effect when you run it. Scripts must not
+add `--accept-terms` to it unless the person has seen that version and agreed.
+The create command still exits 0 then, unless you interrupt it.
 
 datumctl records only the versions in effect when it asks you, or when the
 command starts if you pass `--accept-terms`. If a newer version takes effect

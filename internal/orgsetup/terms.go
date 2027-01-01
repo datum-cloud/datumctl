@@ -244,9 +244,10 @@ func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, agreement Agreeme
 // own behalf, the documents in agreement that ask for a user's acceptance. It
 // needs no organization, so record it before creating or joining one.
 //
-// It returns the acceptances it recorded, including ones that already
-// existed, with a TermsChangedError if a document has a newer revision. It records nothing, without error, when the agreements API isn't
-// served or no document asks for a user's acceptance.
+// It returns the acceptances it recorded, including ones that already existed,
+// with a TermsChangedError if a document has a newer revision. It records
+// nothing, without error, when the agreements API isn't served or no document
+// asks for a user's acceptance.
 func (a *API) RecordUserTermsAcceptance(ctx context.Context, agreement Agreement) ([]Acceptance, error) {
 	return a.recordTermsAcceptance(ctx, a.userSubject(), agreement)
 }

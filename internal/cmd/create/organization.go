@@ -79,11 +79,13 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			recorded for it, the command still exits 0, unless you interrupt it,
 			and prints a warning with the 'datumctl terms accept' command that
 			finishes. That command asks you about the version in effect when
-			you run it. Scripts can run it with --accept-terms after every
-			create, because repeating it is safe.
-			Running create again is not: each run makes another organization.
-			After any other exit status, read the message before you retry,
-			because it says if an organization was or may have been created.`),
+			you run it. Scripts must not add --accept-terms to it unless the
+			person has seen that version and agreed.
+
+			Don't run create again to finish: each run makes another
+			organization. After any other exit status, read the message before
+			you retry. It says so if an organization was or may have been
+			created.`),
 		Example: templates.Examples(`
 			# Create an organization from flags
 			datumctl create organization "Acme Labs" \
@@ -180,7 +182,8 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	// own agreement. The Privacy Policy is the person's own, so they're asked
 	// only until they've acknowledged it. A dry run creates nothing to agree
 	// for. --accept-terms covers both documents, as they are when the command
-	// starts: the account check can take minutes.
+	// starts: the account check can take minutes. If reading them fails, say so
+	// only after that check, because an account that can't go on matters more.
 	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	var agreement orgsetup.Agreement
 	var agreementErr error

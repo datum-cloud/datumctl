@@ -217,7 +217,8 @@ func (r responder) find(ctx context.Context, email, ref string) (orgsetup.Invita
 
 func (r responder) accept(ctx context.Context, ref string) error {
 	// --accept-terms covers the documents as they are when the command
-	// starts: the account check can take minutes.
+	// starts: the account check can take minutes. If reading them fails, say so
+	// only after that check, because an account that can't go on matters more.
 	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	var agreement orgsetup.Agreement
 	var agreementErr error
