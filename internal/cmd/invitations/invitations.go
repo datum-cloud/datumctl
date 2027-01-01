@@ -41,8 +41,9 @@ type api interface {
 	RespondToInvitation(ctx context.Context, inv orgsetup.Invitation, accept bool) error
 	Memberships(ctx context.Context) ([]resourcemanagerv1alpha1.OrganizationMembership, error)
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
-	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	ReadAgreement(ctx context.Context, docs orgsetup.Documents) (orgsetup.Agreement, error)
+	NeedsPrivacyAcknowledgement(ctx context.Context, agreement orgsetup.Agreement, fallback bool) (bool, error)
+	RecordUserTermsAcceptance(ctx context.Context, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
 }
 
 var newAPI = func(ctx context.Context) (api, error) {
@@ -215,6 +216,15 @@ func (r responder) find(ctx context.Context, email, ref string) (orgsetup.Invita
 }
 
 func (r responder) accept(ctx context.Context, ref string) error {
+	// --accept-terms covers the documents as they are when the command
+	// starts: the account check can take minutes.
+	docs := orgsetup.Documents{Terms: true, Privacy: true}
+	var agreement orgsetup.Agreement
+	var agreementErr error
+	if r.acceptTerms {
+		agreement, agreementErr = r.api.ReadAgreement(ctx, docs)
+	}
+
 	// The portal's verifying page sits in front of its join page too, and
 	// Milo doesn't stop anyone whose account is still being checked, under
 	// review or suspended from joining, so datumctl checks first.
@@ -234,19 +244,23 @@ func (r responder) accept(ctx context.Context, ref string) error {
 	// the terms. The Privacy Policy is left out for someone who has already
 	// acknowledged it.
 	firstOrg := len(memberships) == 0
-	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	if firstOrg && !r.acceptTerms {
-		docs.Privacy, err = r.api.NeedsPrivacyAcknowledgement(ctx, true)
-		if err != nil {
-			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't check which terms you need to agree to.",
-				"Try again in a moment.", err)
+		agreement, agreementErr = r.api.ReadAgreement(ctx, docs)
+		if agreementErr == nil {
+			agreement.Privacy, agreementErr = r.api.NeedsPrivacyAcknowledgement(ctx, agreement, true)
 		}
+	}
+	if agreementErr != nil {
+		return customerrors.WrapUserErrorWithHint("Not joined: we couldn't check which terms you need to agree to.",
+			"Try again in a moment.", agreementErr)
+	}
+	if firstOrg && !r.acceptTerms {
 		if !r.interactive {
 			return customerrors.NewUserErrorWithHint(
 				"Joining your first organization means agreeing to Datum's terms.",
-				orgsetup.JoinTermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+				orgsetup.JoinTermsText(agreement.Documents)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
-		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText(docs), inv.OrganizationName)
+		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText(agreement.Documents), inv.OrganizationName)
 		line, err := prompt.ReadLine(ctx, r.in)
 		if err != nil && ctx.Err() != nil {
 			return err
@@ -260,7 +274,12 @@ func (r responder) accept(ctx context.Context, ref string) error {
 		// Record the agreement before joining: once they're a member,
 		// joining never asks again. The person agrees for themselves
 		// only, since they don't own the organization they're joining.
-		if _, err := r.api.RecordUserTermsAcceptance(ctx, docs); err != nil {
+		if _, err := r.api.RecordUserTermsAcceptance(ctx, agreement); err != nil {
+			var changed *orgsetup.TermsChangedError
+			if errors.As(err, &changed) {
+				return customerrors.WrapUserErrorWithHint(fmt.Sprintf("Not joined: %v.", changed),
+					fmt.Sprintf("Run '%s' to be asked about the new version, then run this again.", datumconfig.SuggestCommand("terms accept")), err)
+			}
 			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't record your response to Datum's terms.",
 				"Try again in a moment.", err)
 		}

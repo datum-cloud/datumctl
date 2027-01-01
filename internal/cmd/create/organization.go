@@ -78,8 +78,9 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			created. If your agreement to the Terms of Service couldn't be
 			recorded for it, the command still exits 0, unless you interrupt it,
 			and prints a warning with the 'datumctl terms accept' command that
-			finishes. Scripts can run that command after every create, because
-			repeating it is safe.
+			finishes. That command asks you about the version in effect when
+			you run it. Scripts can run it with --accept-terms after every
+			create, because repeating it is safe.
 			Running create again is not: each run makes another organization.
 			After any other exit status, read the message before you retry,
 			because it says if an organization was or may have been created.`),
@@ -141,9 +142,10 @@ type organizationAPI interface {
 	CreateOrganization(ctx context.Context, displayName string, contact orgsetup.Contact, dryRun bool) (*resourcemanagerv1alpha1.Organization, error)
 	SaveCountry(ctx context.Context, country string) error
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
-	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	ReadAgreement(ctx context.Context, docs orgsetup.Documents) (orgsetup.Agreement, error)
+	NeedsPrivacyAcknowledgement(ctx context.Context, agreement orgsetup.Agreement, fallback bool) (bool, error)
+	RecordUserTermsAcceptance(ctx context.Context, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
 	orgsetup.AccountReader
 }
 
@@ -174,6 +176,18 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		displayName = contact.DisplayName()
 	}
 
+	// The Terms of Service bind the organization, so every new one needs its
+	// own agreement. The Privacy Policy is the person's own, so they're asked
+	// only until they've acknowledged it. A dry run creates nothing to agree
+	// for. --accept-terms covers both documents, as they are when the command
+	// starts: the account check can take minutes.
+	docs := orgsetup.Documents{Terms: true, Privacy: true}
+	var agreement orgsetup.Agreement
+	var agreementErr error
+	if o.acceptTerms && !o.dryRun {
+		agreement, agreementErr = api.ReadAgreement(ctx, docs)
+	}
+
 	if !o.dryRun {
 		// The portal keeps anyone whose account is still being checked,
 		// under review or suspended on its verifying page, and Milo
@@ -188,27 +202,27 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
 	}
 	firstOrg := len(memberships) == 0
-	// The Terms of Service bind the organization, so every new one needs its
-	// own agreement. The Privacy Policy is the person's own, so they're asked
-	// only until they've acknowledged it. A dry run creates nothing to agree
-	// for. --accept-terms covers both documents.
-	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	if !o.acceptTerms && !o.dryRun {
-		// Before a Privacy Policy revision is in effect nothing records who
-		// has seen it, so ask with the first organization only.
-		docs.Privacy, err = api.NeedsPrivacyAcknowledgement(ctx, firstOrg)
-		if err != nil {
-			return customerrors.WrapUserErrorWithHint(
-				"No organization created: we couldn't check which terms you need to agree to.",
-				"Try again in a moment.", err)
+		agreement, agreementErr = api.ReadAgreement(ctx, docs)
+		if agreementErr == nil {
+			// Before a Privacy Policy revision is in effect nothing records
+			// who has seen it, so ask with the first organization only.
+			agreement.Privacy, agreementErr = api.NeedsPrivacyAcknowledgement(ctx, agreement, firstOrg)
 		}
+	}
+	if agreementErr != nil {
+		return customerrors.WrapUserErrorWithHint(
+			"No organization created: we couldn't check which terms you need to agree to.",
+			"Try again in a moment.", agreementErr)
+	}
+	if !o.acceptTerms && !o.dryRun {
 		if !interactive || o.output != "" {
 			return customerrors.NewUserErrorWithHint(
 				"Creating an organization means agreeing to Datum's terms.",
-				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
+				orgsetup.TermsText(agreement.Documents)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
 			)
 		}
-		agreed, err := confirmTerms(ctx, streams.In, streams.ErrOut, docs)
+		agreed, err := confirmTerms(ctx, streams.In, streams.ErrOut, agreement.Documents)
 		if err != nil {
 			return err
 		}
@@ -220,7 +234,13 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	if !o.dryRun {
 		// Record the person's own part first: it needs no organization, so
 		// if it fails nothing has been created.
-		if _, err := api.RecordUserTermsAcceptance(ctx, docs); err != nil {
+		if _, err := api.RecordUserTermsAcceptance(ctx, agreement); err != nil {
+			var changed *orgsetup.TermsChangedError
+			if errors.As(err, &changed) {
+				return customerrors.WrapUserErrorWithHint(
+					fmt.Sprintf("No organization created: %v.", changed),
+					fmt.Sprintf("Run '%s' to be asked about the new version, then run this again.", datumconfig.SuggestCommand("terms accept")), err)
+			}
 			return customerrors.WrapUserErrorWithHint(
 				"No organization created: we couldn't record your response to Datum's terms.",
 				"Try again in a moment.", err)
@@ -240,7 +260,7 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		message := fmt.Sprintf("We don't know if organization %q was created, because %s", displayName, reason)
 		hint := fmt.Sprintf("Before you create it again, look for it with '%s', or you may end up with two.\nIf it's there, finish with '%s'.",
 			datumconfig.SuggestCommand("get organizations"),
-			datumconfig.SuggestCommand("terms accept --organization <organization> --accept-terms"))
+			datumconfig.SuggestCommand("terms accept --organization <organization>"))
 		if ctx.Err() != nil {
 			// An interrupt exits with only "Aborted.", so say it here.
 			fmt.Fprintf(streams.ErrOut, "\nWarning: %s\n%s\n", message, hint)
@@ -274,7 +294,9 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	// Agreeing on the organization's behalf needs its owner role. The
 	// organization exists by now, so if this fails say how to finish rather
 	// than leave the person to create a second one.
-	finish := datumconfig.SuggestCommand(fmt.Sprintf("terms accept --organization %s --accept-terms", orgID))
+	// The command leaves out --accept-terms, so the person is asked about
+	// whichever version is in effect when they run it.
+	finish := datumconfig.SuggestCommand("terms accept --organization " + orgID)
 	// The organization belongs to the session that created it.
 	inspect := datumconfig.SuggestCommand("get organizations " + orgID)
 	switch {
@@ -284,7 +306,11 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but setup stopped before your agreement to the Terms of Service was recorded for it.\nTo finish, run '%s'.\n", displayName, orgID, finish)
 		return rolesErr
 	default:
-		if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, docs); err != nil {
+		_, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, agreement)
+		var changed *orgsetup.TermsChangedError
+		if errors.As(err, &changed) {
+			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but %v. Your agreement isn't recorded for the organization yet.\nTo finish, run '%s', which asks about the new version.\n", displayName, orgID, changed, finish)
+		} else if err != nil {
 			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run '%s'.\n", displayName, orgID, err, finish)
 			if ctx.Err() != nil {
 				return ctx.Err()
