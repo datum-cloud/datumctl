@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.datum.net/datumctl/internal/console/data"
@@ -11,36 +12,41 @@ import (
 
 // --- formatActivityTime ---
 
-func TestFormatActivityTime_TodayShowsHHMMSS(t *testing.T) {
+// TestFormatActivityTime sets the clock itself, so it holds whatever day it
+// runs on. The days are the ones where a neighbouring day is in another year,
+// or only exists in a leap year.
+func TestFormatActivityTime(t *testing.T) {
 	t.Parallel()
-	now := time.Now()
-	got := formatActivityTime(now)
-	// Expect HH:MM:SS format (8 chars).
-	if len(got) != 8 || got[2] != ':' || got[5] != ':' {
-		t.Errorf("formatActivityTime today = %q, want HH:MM:SS", got)
+	day := func(year int, month time.Month, day int) time.Time {
+		return time.Date(year, month, day, 15, 4, 5, 0, time.Local)
 	}
-}
-
-func TestFormatActivityTime_ThisYearShowsMonDDHHMM(t *testing.T) {
-	t.Parallel()
-	// A date in this year but not today.
-	t1 := time.Now().AddDate(0, -1, 0).Truncate(24 * time.Hour)
-	if t1.Month() == time.Now().Month() && t1.Year() == time.Now().Year() {
-		t.Skip("cannot construct a date in a different month for this test")
-	}
-	got := formatActivityTime(t1)
-	// Expect "Jan 02 15:04" format — 13 chars, space between day and time.
-	if len(got) < 12 {
-		t.Errorf("formatActivityTime this-year = %q, want Jan DD HH:MM (len>=12)", got)
-	}
-}
-
-func TestFormatActivityTime_PastYearShowsDate(t *testing.T) {
-	t.Parallel()
-	t1 := time.Date(2020, 6, 15, 12, 0, 0, 0, time.UTC)
-	got := formatActivityTime(t1)
-	if got != "2020-06-15" {
-		t.Errorf("formatActivityTime past year = %q, want %q", got, "2020-06-15")
+	for _, tt := range []struct {
+		name      string
+		today     time.Time
+		timestamp time.Time
+		want      string
+	}{
+		{"1 January, today", day(2027, 1, 1), day(2027, 1, 1), "15:04:05"},
+		{"1 January, this year", day(2027, 1, 1), day(2027, 1, 2), "Jan 02 15:04"},
+		{"1 January, the day before", day(2027, 1, 1), day(2026, 12, 31), "2026-12-31"},
+		{"29 February, today", day(2028, 2, 29), day(2028, 2, 29), "15:04:05"},
+		{"29 February, this year", day(2028, 2, 29), day(2028, 1, 29), "Jan 29 15:04"},
+		{"29 February, a year before", day(2028, 2, 29), day(2027, 2, 28), "2027-02-28"},
+		{"31 December, today", day(2027, 12, 31), day(2027, 12, 31), "15:04:05"},
+		{"31 December, this year", day(2027, 12, 31), day(2027, 1, 1), "Jan 01 15:04"},
+		{"31 December, a year before", day(2027, 12, 31), day(2026, 12, 31), "2026-12-31"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// The test's clock starts in 2000 and sleeping moves it
+				// forward at once.
+				time.Sleep(time.Until(tt.today))
+				if got := formatActivityTime(tt.timestamp); got != tt.want {
+					t.Errorf("on %s, formatActivityTime(%s) = %q, want %q",
+						tt.today.Format(time.DateOnly), tt.timestamp.Format(time.DateOnly), got, tt.want)
+				}
+			})
+		})
 	}
 }
 
