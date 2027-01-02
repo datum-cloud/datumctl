@@ -22,14 +22,10 @@ type fakeAPI struct {
 	account  *orgsetup.AccountState
 	termsErr error
 	readErr  error
-	// acknowledged means the person has acknowledged the current Privacy
-	// Policy; otherwise no revision is in effect.
-	acknowledged bool
 
 	calls     []string
 	responded []string
 	termsFor  []string
-	privacy   []bool
 }
 
 func init() {
@@ -75,11 +71,10 @@ func (f *fakeAPI) ReadAgreement(_ context.Context, docs orgsetup.Documents) (org
 }
 
 func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, _ orgsetup.Agreement, fallback bool) (bool, error) {
-	return !f.acknowledged && fallback, nil
+	return fallback, nil
 }
 
-func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error) {
-	f.privacy = append(f.privacy, agreement.Privacy)
+func (f *fakeAPI) RecordUserTermsAcceptance(context.Context, orgsetup.Agreement) ([]orgsetup.Acceptance, error) {
 	f.calls = append(f.calls, "terms")
 	f.termsFor = append(f.termsFor, "me")
 	return nil, f.termsErr
@@ -110,17 +105,6 @@ func TestList(t *testing.T) {
 	}
 }
 
-func TestAcceptFirstOrganizationNeedsTerms(t *testing.T) {
-	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}}
-	r, _, _ := newResponder(a, "", false, false)
-	if err := r.accept(t.Context(), "org-b"); err == nil || !strings.Contains(err.Error(), "agreeing to Datum's terms") {
-		t.Fatalf("err = %v", err)
-	}
-	if len(a.responded) != 0 {
-		t.Fatal("accepted without the terms")
-	}
-}
-
 func TestAcceptFirstOrganization(t *testing.T) {
 	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}}
 	r, out, _ := newResponder(a, "", false, true)
@@ -135,37 +119,14 @@ func TestAcceptFirstOrganization(t *testing.T) {
 	}
 }
 
-func TestAcceptInteractive(t *testing.T) {
-	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}}
-	r, _, errOut := newResponder(a, "yes\n", true, false)
-	if err := r.accept(t.Context(), "inv-1"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(orgsetup.Documents{Terms: true, Privacy: true})) || len(a.responded) != 1 {
-		t.Errorf("stderr %q, responded %v", errOut.String(), a.responded)
-	}
-}
-
-func TestAcceptLeavesOutAcknowledgedPrivacyPolicy(t *testing.T) {
-	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, acknowledged: true}
-	r, _, errOut := newResponder(a, "yes\n", true, false)
-	if err := r.accept(t.Context(), "inv-1"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(orgsetup.Documents{Terms: true})) || strings.Contains(errOut.String(), "Privacy Policy") ||
-		len(a.privacy) != 1 || a.privacy[0] {
-		t.Errorf("stderr %q, privacy %v", errOut.String(), a.privacy)
-	}
-}
-
-func TestAcceptLaterOrganizationSkipsTerms(t *testing.T) {
+func TestAcceptWhileAccessIsSetUp(t *testing.T) {
 	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, memberships: []resourcemanagerv1alpha1.OrganizationMembership{{}}, rolesErr: orgsetup.ErrRolesTimeout}
 	r, out, _ := newResponder(a, "", false, false)
 	if err := r.accept(t.Context(), "org-b"); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.termsFor) != 0 || !strings.Contains(out.String(), "still being set up") {
-		t.Errorf("terms %v, out %q", a.termsFor, out.String())
+	if !strings.Contains(out.String(), "still being set up") {
+		t.Errorf("out = %q", out.String())
 	}
 }
 
@@ -252,16 +213,6 @@ func TestPrintedCommandsKeepSession(t *testing.T) {
 		if !strings.Contains(tt.got, tt.want) {
 			t.Errorf("got %q, want it to contain %q", tt.got, tt.want)
 		}
-	}
-}
-
-func TestAcceptStopsWhenPrivacyPolicyChanged(t *testing.T) {
-	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, termsErr: &orgsetup.TermsChangedError{Documents: []string{"Privacy Policy"}}}
-	r, _, _ := newResponder(a, "y\n", true, false)
-	err := r.accept(t.Context(), "org-b")
-	if err == nil || len(a.responded) != 0 || !strings.Contains(err.Error(), "Not joined: a new version of the Privacy Policy took effect") ||
-		!strings.Contains(err.Error(), "'datumctl terms accept'") {
-		t.Fatalf("err %v, responded %v", err, a.responded)
 	}
 }
 

@@ -33,7 +33,10 @@ commands directly.
   output.
 - A person with no organization: run `datumctl invitations` first and ask
   whether to join one (`datumctl invitations accept <org>`) before creating.
-  Joining a first organization needs `--accept-terms`, as below.
+  If the person hasn't acknowledged Datum's Privacy Policy
+  (https://datum.net/privacy-policy), joining stops and prints a sentence about
+  it. Show them that sentence and ask, then run it again with `--accept-terms`.
+  When joining, the flag covers only the Privacy Policy, not the Terms.
 - `datumctl create organization` sets up a new organization. It needs
   `--accept-terms` every time, not only for a person's first organization.
   The flag says the person agrees to Datum's Terms of Service

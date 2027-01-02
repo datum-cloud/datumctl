@@ -169,7 +169,12 @@ Creating an organization means agreeing to Datum's Terms of Service on its
 behalf, every time. You also acknowledge Datum's Privacy Policy, unless you
 already have. datumctl links to them and asks, or takes `--accept-terms`.
 Agents must show the person the links and ask before passing it, for each
-organization. Joining your first organization asks too.
+organization.
+
+Joining an organization asks you to acknowledge the Privacy Policy, unless you
+already have. It doesn't ask about the Terms of Service: the organization's
+owner agrees to those. Scripts pass `--accept-terms`, which here covers only
+the Privacy Policy. Agents must show the person the link and ask first.
 
 As in the portal, new accounts get a quick security check before they can
 create an organization. `datumctl create organization` waits for it, and stops
