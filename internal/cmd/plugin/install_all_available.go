@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"bufio"
 	"fmt"
 	"strings"
 
@@ -9,6 +8,7 @@ import (
 
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/pluginstore"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 // catalogInstallPlan is what 'datumctl plugin install --all-available' does
@@ -113,7 +113,10 @@ func installAllAvailable(cmd *cobra.Command, pluginsDir, catalogName, currentVer
 	}
 
 	if len(plan.install) > 0 && !cat.IsOfficial() && !assumeYes {
-		answered, ok := confirmThirdPartyInstallAll(cmd, cat.Name, plan.install)
+		answered, ok, promptErr := confirmThirdPartyInstallAll(cmd, cat.Name, plan.install)
+		if promptErr != nil {
+			return promptErr
+		}
 		if !answered {
 			// Nobody answered (a script, CI, a coding agent's shell). Fail
 			// rather than install third-party code nobody agreed to.
@@ -165,8 +168,9 @@ func warnIfDeprecated(cmd *cobra.Command, reg *pluginstore.Registry, idx *plugin
 // confirmThirdPartyInstallAll lists the plugins a third-party --all-available
 // would install and reads a y/N answer from stdin. answered is false when no
 // one responds (EOF, non-interactive), so the caller can tell that apart from
-// an explicit "no". The prompt goes to stderr to keep stdout clean.
-func confirmThirdPartyInstallAll(cmd *cobra.Command, catalogName string, plugins []string) (answered, confirmed bool) {
+// an explicit "no". err is set only on an interrupt. The prompt goes to stderr
+// to keep stdout clean.
+func confirmThirdPartyInstallAll(cmd *cobra.Command, catalogName string, plugins []string) (answered, confirmed bool, err error) {
 	out := cmd.ErrOrStderr()
 	fmt.Fprintf(out, "\n  You're installing every plugin from the third-party catalog %q:\n\n", catalogName)
 	for _, name := range plugins {
@@ -176,10 +180,13 @@ func confirmThirdPartyInstallAll(cmd *cobra.Command, catalogName string, plugins
 	fmt.Fprintln(out, "  Plugins are programs that run on your machine with your Datum credentials.")
 	fmt.Fprint(out, "\n  Install all of them? [y/N] ")
 
-	line, readErr := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	line, readErr := prompt.ReadLine(cmd.Context(), cmd.InOrStdin())
+	if readErr != nil && cmd.Context().Err() != nil {
+		return false, false, readErr
+	}
 	if readErr != nil && line == "" {
-		return false, false
+		return false, false, nil
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
-	return true, answer == "y" || answer == "yes"
+	return true, answer == "y" || answer == "yes", nil
 }

@@ -1,7 +1,6 @@
 package create
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -15,10 +14,12 @@ import (
 	"k8s.io/cli-runtime/pkg/printers"
 	"k8s.io/kubectl/pkg/util/templates"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/onboarding"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 const (
@@ -71,7 +72,20 @@ func NewCmdCreateOrganization(ioStreams genericiooptions.IOStreams) *cobra.Comma
 			New accounts get a quick security check first, as in the portal:
 			the command waits for it, and stops if the account is under review
 			or suspended. It then waits until you have access to the new
-			organization and says what's left before it's ready to use.`),
+			organization and says what's left before it's ready to use.
+
+			Except for a dry run, exit status 0 means the organization was
+			created. If your agreement to the Terms of Service couldn't be
+			recorded for it, the command still exits 0, unless you interrupt it,
+			and prints a warning with the 'datumctl terms accept' command that
+			finishes. That command asks you about the version in effect when
+			you run it. Scripts must not add --accept-terms to it unless the
+			person has seen that version and agreed.
+
+			Don't run create again to finish: each run makes another
+			organization. After any other exit status, read the message before
+			you retry. It says so if an organization was or may have been
+			created.`),
 		Example: templates.Examples(`
 			# Create an organization from flags
 			datumctl create organization "Acme Labs" \
@@ -130,9 +144,10 @@ type organizationAPI interface {
 	CreateOrganization(ctx context.Context, displayName string, contact orgsetup.Contact, dryRun bool) (*resourcemanagerv1alpha1.Organization, error)
 	SaveCountry(ctx context.Context, country string) error
 	WaitForRoles(ctx context.Context, organization string, timeout, interval time.Duration) error
-	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	ReadAgreement(ctx context.Context, docs orgsetup.Documents) (orgsetup.Agreement, error)
+	NeedsPrivacyAcknowledgement(ctx context.Context, agreement orgsetup.Agreement, fallback bool) (bool, error)
+	RecordUserTermsAcceptance(ctx context.Context, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
 	orgsetup.AccountReader
 }
 
@@ -163,6 +178,19 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		displayName = contact.DisplayName()
 	}
 
+	// The Terms of Service bind the organization, so every new one needs its
+	// own agreement. The Privacy Policy is the person's own, so they're asked
+	// only until they've acknowledged it. A dry run creates nothing to agree
+	// for. --accept-terms covers both documents, as they are when the command
+	// starts: the account check can take minutes. If reading them fails, say so
+	// only after that check, because an account that can't go on matters more.
+	docs := orgsetup.Documents{Terms: true, Privacy: true}
+	var agreement orgsetup.Agreement
+	var agreementErr error
+	if o.acceptTerms && !o.dryRun {
+		agreement, agreementErr = api.ReadAgreement(ctx, docs)
+	}
+
 	if !o.dryRun {
 		// The portal keeps anyone whose account is still being checked,
 		// under review or suspended on its verifying page, and Milo
@@ -177,27 +205,31 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
 	}
 	firstOrg := len(memberships) == 0
-	// The Terms of Service bind the organization, so every new one needs its
-	// own agreement. The Privacy Policy is the person's own, so they're asked
-	// only until they've acknowledged it. A dry run creates nothing to agree
-	// for. --accept-terms covers both documents.
-	docs := orgsetup.Documents{Terms: true, Privacy: true}
 	if !o.acceptTerms && !o.dryRun {
-		// Before a Privacy Policy revision is in effect nothing records who
-		// has seen it, so ask with the first organization only.
-		docs.Privacy, err = api.NeedsPrivacyAcknowledgement(ctx, firstOrg)
-		if err != nil {
-			return customerrors.WrapUserErrorWithHint(
-				"No organization created: we couldn't check which terms you need to agree to.",
-				"Try again in a moment.", err)
+		agreement, agreementErr = api.ReadAgreement(ctx, docs)
+		if agreementErr == nil {
+			// Before a Privacy Policy revision is in effect nothing records
+			// who has seen it, so ask with the first organization only.
+			agreement.Privacy, agreementErr = api.NeedsPrivacyAcknowledgement(ctx, agreement, firstOrg)
 		}
+	}
+	if agreementErr != nil {
+		return customerrors.WrapUserErrorWithHint(
+			"No organization created: we couldn't check which terms you need to agree to.",
+			"Try again in a moment.", agreementErr)
+	}
+	if !o.acceptTerms && !o.dryRun {
 		if !interactive || o.output != "" {
 			return customerrors.NewUserErrorWithHint(
 				"Creating an organization means agreeing to Datum's terms.",
-				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
+				orgsetup.TermsText(agreement.Documents)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.",
 			)
 		}
-		if !confirmTerms(streams.In, streams.ErrOut, docs) {
+		agreed, err := confirmTerms(ctx, streams.In, streams.ErrOut, agreement.Documents)
+		if err != nil {
+			return err
+		}
+		if !agreed {
 			return customerrors.NewUserError("No organization created: you need to agree to the terms first.")
 		}
 	}
@@ -205,7 +237,13 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	if !o.dryRun {
 		// Record the person's own part first: it needs no organization, so
 		// if it fails nothing has been created.
-		if _, err := api.RecordUserTermsAcceptance(ctx, docs); err != nil {
+		if _, err := api.RecordUserTermsAcceptance(ctx, agreement); err != nil {
+			var changed *orgsetup.TermsChangedError
+			if errors.As(err, &changed) {
+				return customerrors.WrapUserErrorWithHint(
+					fmt.Sprintf("No organization created: %v.", changed),
+					fmt.Sprintf("Run '%s' to be asked about the new version, then run this again.", datumconfig.SuggestCommand("terms accept")), err)
+			}
 			return customerrors.WrapUserErrorWithHint(
 				"No organization created: we couldn't record your response to Datum's terms.",
 				"Try again in a moment.", err)
@@ -213,6 +251,26 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	}
 
 	org, err := api.CreateOrganization(ctx, displayName, contact, o.dryRun)
+	if errors.Is(err, orgsetup.ErrCreateOutcomeUnknown) {
+		reason := "the server's answer didn't arrive."
+		var status *orgsetup.StatusError
+		if errors.As(err, &status) {
+			reason = fmt.Sprintf("the server returned an error (HTTP %d).", status.StatusCode)
+			if detail := status.APIMessage(); detail != "" {
+				reason = fmt.Sprintf("the server returned an error (HTTP %d): %s", status.StatusCode, detail)
+			}
+		}
+		message := fmt.Sprintf("We don't know if organization %q was created, because %s", displayName, reason)
+		hint := fmt.Sprintf("Before you create it again, look for it with '%s', or you may end up with two.\nIf it's there, finish with '%s'.",
+			datumconfig.SuggestCommand("get organizations"),
+			datumconfig.SuggestCommand("terms accept --organization <organization>"))
+		if ctx.Err() != nil {
+			// An interrupt exits with only "Aborted.", so say it here.
+			fmt.Fprintf(streams.ErrOut, "\nWarning: %s\n%s\n", message, hint)
+			return ctx.Err()
+		}
+		return customerrors.WrapUserErrorWithHint(message, hint, err)
+	}
 	if err != nil {
 		return customerrors.WrapUserError("We couldn't create the organization: "+err.Error(), err)
 	}
@@ -239,7 +297,11 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	// Agreeing on the organization's behalf needs its owner role. The
 	// organization exists by now, so if this fails say how to finish rather
 	// than leave the person to create a second one.
-	finish := fmt.Sprintf("datumctl terms accept --organization %s --accept-terms", orgID)
+	// The command leaves out --accept-terms, so the person is asked about
+	// whichever version is in effect when they run it.
+	finish := datumconfig.SuggestCommand("terms accept --organization " + orgID)
+	// The organization belongs to the session that created it.
+	inspect := datumconfig.SuggestCommand("get organizations " + orgID)
 	switch {
 	case errors.Is(rolesErr, orgsetup.ErrRolesTimeout):
 		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but your agreement to the Terms of Service isn't recorded for it yet, because your access isn't ready.\nTo finish, wait a minute and run '%s'.\n", displayName, orgID, finish)
@@ -247,8 +309,15 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but setup stopped before your agreement to the Terms of Service was recorded for it.\nTo finish, run '%s'.\n", displayName, orgID, finish)
 		return rolesErr
 	default:
-		if _, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, docs); err != nil {
+		_, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, agreement)
+		var changed *orgsetup.TermsChangedError
+		if errors.As(err, &changed) {
+			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but %v. Your agreement isn't recorded for the organization yet.\nTo finish, run '%s', which asks about the new version.\n", displayName, orgID, changed, finish)
+		} else if err != nil {
 			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run '%s'.\n", displayName, orgID, err, finish)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 	}
 
@@ -258,27 +327,31 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 
 	fmt.Fprintf(streams.Out, "✓ Created organization %s (%s).\n", displayName, orgID)
 	if rolesErr != nil {
-		fmt.Fprintf(streams.Out, "Your access is still being set up. Check in a minute with 'datumctl get organizations %s'.\n", orgID)
+		fmt.Fprintf(streams.Out, "Your access is still being set up. Check in a minute with '%s'.\n", inspect)
 		return nil
 	}
 	result, err := check(ctx, orgID, displayName)
 	if err != nil {
-		fmt.Fprintf(streams.Out, "Check whether it's ready with 'datumctl get organizations %s'.\n", orgID)
+		fmt.Fprintf(streams.Out, "Check whether it's ready with '%s'.\n", inspect)
 		return nil
 	}
 	fmt.Fprintln(streams.Out, nextStep(result))
 	return nil
 }
 
-// confirmTerms shows what the person agrees to and reads a y/N answer.
-func confirmTerms(in io.Reader, out io.Writer, docs orgsetup.Documents) bool {
+// confirmTerms shows what the person agrees to and reads a y/N answer. It returns
+// an error only when interrupted.
+func confirmTerms(ctx context.Context, in io.Reader, out io.Writer, docs orgsetup.Documents) (bool, error) {
 	fmt.Fprintf(out, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
-	line, _ := bufio.NewReader(in).ReadString('\n')
+	line, err := prompt.ReadLine(ctx, in)
+	if err != nil && ctx.Err() != nil {
+		return false, err
+	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
-		return true
+		return true, nil
 	default:
-		return false
+		return false, nil
 	}
 }
 
@@ -286,9 +359,9 @@ func confirmTerms(in io.Reader, out io.Writer, docs orgsetup.Documents) bool {
 func nextStep(r onboarding.Result) string {
 	switch {
 	case r.State == onboarding.Complete:
-		return fmt.Sprintf("It's ready. Switch to it with 'datumctl ctx use %s'.", r.OrgID)
+		return fmt.Sprintf("It's ready. Switch to it with %s.", datumconfig.SuggestUseContext(r.OrgID))
 	case r.Reason == resourcemanagerv1alpha1.OrganizationOnboardingCompleteReasonBillingAccountMissing:
-		return fmt.Sprintf("Its billing account isn't ready yet. Check again with 'datumctl get organizations %s', or finish setup in the portal: %s", r.OrgID, r.ActionURL)
+		return fmt.Sprintf("Its billing account isn't ready yet. Check again with '%s', or finish setup in the portal: %s", datumconfig.SuggestCommand("get organizations "+r.OrgID), r.ActionURL)
 	case r.Reason == resourcemanagerv1alpha1.OrganizationOnboardingCompleteReasonPaymentMethodNotReady:
 		return fmt.Sprintf("Next, add a payment method in the portal: %s", r.ActionURL)
 	default:

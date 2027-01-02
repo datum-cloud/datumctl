@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"go.datum.net/datumctl/internal/version"
 )
@@ -23,6 +27,24 @@ const (
 type Documents struct {
 	Terms   bool
 	Privacy bool
+}
+
+// Agreement is what a person is asked about: the documents, and the revisions
+// of them in effect at that moment. Acceptances can't be deleted, so only these
+// revisions are ever recorded.
+type Agreement struct {
+	Documents
+	revisions []currentRevision
+}
+
+// TermsChangedError says a revision the person wasn't asked about has taken
+// effect, so nothing was recorded for these documents.
+type TermsChangedError struct {
+	Documents []string
+}
+
+func (e *TermsChangedError) Error() string {
+	return fmt.Sprintf("a new version of the %s took effect before your answer was recorded", strings.Join(e.Documents, " and the "))
 }
 
 // TermsText is the sentence a person answers when they create an organization
@@ -143,8 +165,10 @@ type Acceptance struct {
 // currentRevision is the revision in effect of a document that requires
 // acceptance.
 type currentRevision struct {
-	name  string
-	title string
+	// document is the name of the Document this is a revision of.
+	document string
+	name     string
+	title    string
 	// documentType is termsOfServiceType or privacyPolicyType.
 	documentType string
 	documentRevision
@@ -170,7 +194,7 @@ func (a *API) currentRevisions(ctx context.Context, docs Documents) ([]currentRe
 			(doc.Spec.AppliesTo != nil && len(doc.Spec.AppliesTo.Organizations) > 0) {
 			continue
 		}
-		rev := currentRevision{name: doc.Status.LatestRevisionRef.Name, title: doc.Spec.Title, documentType: doc.Spec.DocumentType}
+		rev := currentRevision{document: doc.Metadata.Name, name: doc.Status.LatestRevisionRef.Name, title: doc.Spec.Title, documentType: doc.Spec.DocumentType}
 		if err := a.do(ctx, http.MethodGet, a.userPath(agreementsPath+"/documentrevisions/"+url.PathEscape(rev.name)), "", nil, &rev.documentRevision); err != nil {
 			return nil, fmt.Errorf("get agreement revision %s: %w", rev.name, err)
 		}
@@ -183,18 +207,24 @@ func (a *API) userSubject() subjectRef {
 	return subjectRef{APIGroup: userGroup, Kind: "User", Name: a.UserID}
 }
 
-// NeedsPrivacyAcknowledgement reports whether to ask the signed-in user to
-// acknowledge the Privacy Policy: they haven't acknowledged its current
-// revision. While no revision is in effect there's no record to check, so it
-// returns fallback.
-func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error) {
-	revisions, err := a.currentRevisions(ctx, Documents{Privacy: true})
+// ReadAgreement returns docs with the revisions in effect now. Call it before
+// asking, or as the command starts when the person agreed with a flag.
+func (a *API) ReadAgreement(ctx context.Context, docs Documents) (Agreement, error) {
+	revisions, err := a.currentRevisions(ctx, docs)
 	if err != nil {
-		return false, err
+		return Agreement{}, err
 	}
+	return Agreement{Documents: docs, revisions: revisions}, nil
+}
+
+// NeedsPrivacyAcknowledgement reports whether to ask the signed-in user to
+// acknowledge the Privacy Policy: they haven't acknowledged the revision in
+// agreement. While no revision is in effect there's no record to check, so it
+// returns fallback.
+func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, agreement Agreement, fallback bool) (bool, error) {
 	subject, inEffect := a.userSubject(), false
-	for _, rev := range revisions {
-		if !rev.expects(subject) {
+	for _, rev := range agreement.revisions {
+		if rev.documentType != privacyPolicyType || !rev.expects(subject) {
 			continue
 		}
 		inEffect = true
@@ -211,36 +241,47 @@ func (a *API) NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (b
 }
 
 // RecordUserTermsAcceptance records that the signed-in user accepted, on their
-// own behalf, the current documents that ask for a user's acceptance. It needs
-// no organization, so record it before creating or joining one. docs is what
-// the person was asked about.
+// own behalf, the documents in agreement that ask for a user's acceptance. It
+// needs no organization, so record it before creating or joining one.
 //
-// It returns the acceptances it recorded, including ones that already
-// existed. It records nothing, without error, when the agreements API isn't
-// served or no document asks for a user's acceptance.
-func (a *API) RecordUserTermsAcceptance(ctx context.Context, docs Documents) ([]Acceptance, error) {
-	return a.recordTermsAcceptance(ctx, a.userSubject(), docs)
+// It returns the acceptances it recorded, including ones that already existed,
+// with a TermsChangedError if a document has a newer revision. It records
+// nothing, without error, when the agreements API isn't served or no document
+// asks for a user's acceptance.
+func (a *API) RecordUserTermsAcceptance(ctx context.Context, agreement Agreement) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, a.userSubject(), agreement)
 }
 
 // RecordOrganizationTermsAcceptance records that the signed-in user accepted,
-// on organization's behalf, the current documents that ask for an
+// on organization's behalf, the documents in agreement that ask for an
 // organization's acceptance. It needs the organization's owner role, so call
-// it once the role has been applied. docs is what the person was asked about.
-func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs Documents) ([]Acceptance, error) {
-	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization}, docs)
+// it once the role has been applied. It returns what RecordUserTermsAcceptance
+// does.
+func (a *API) RecordOrganizationTermsAcceptance(ctx context.Context, organization string, agreement Agreement) ([]Acceptance, error) {
+	return a.recordTermsAcceptance(ctx, subjectRef{APIGroup: orgGroup, Kind: "Organization", Name: organization}, agreement)
 }
 
-func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef, docs Documents) ([]Acceptance, error) {
-	revisions, err := a.currentRevisions(ctx, docs)
+func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef, agreement Agreement) ([]Acceptance, error) {
+	revisions, err := a.currentRevisions(ctx, agreement.Documents)
 	if err != nil {
 		return nil, err
 	}
 	var recorded []Acceptance
+	var changed []string
 	for _, rev := range revisions {
 		if !rev.expects(subject) {
 			continue
 		}
-		if err := a.createAcceptance(ctx, rev.name, rev.Spec.Version, subject); err != nil {
+		if !agreement.covers(rev) {
+			changed = append(changed, rev.title)
+			continue
+		}
+		err := a.createAcceptance(ctx, rev.name, rev.Spec.Version, subject)
+		if isOutdatedRevision(err) {
+			changed = append(changed, rev.title)
+			continue
+		}
+		if err != nil {
 			return recorded, fmt.Errorf("record acceptance of %s: %w", rev.title, err)
 		}
 		recorded = append(recorded, Acceptance{
@@ -248,7 +289,41 @@ func (a *API) recordTermsAcceptance(ctx context.Context, subject subjectRef, doc
 			Acknowledged: rev.documentType == privacyPolicyType,
 		})
 	}
+	if len(changed) > 0 {
+		return recorded, &TermsChangedError{Documents: changed}
+	}
 	return recorded, nil
+}
+
+// covers reports whether the person was asked about this exact revision.
+func (g Agreement) covers(rev currentRevision) bool {
+	for _, asked := range g.revisions {
+		if asked.document == rev.document && asked.name == rev.name {
+			return true
+		}
+	}
+	return false
+}
+
+// isOutdatedRevision reports whether Milo refused an acceptance because a newer
+// revision is in effect. It can say so before the document's status names the
+// newer one. Of Milo's refusals, only this one calls the revision's name
+// invalid: an unknown revision is "not found".
+func isOutdatedRevision(err error) bool {
+	var refusal *StatusError
+	if !errors.As(err, &refusal) || refusal.StatusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	var status metav1.Status
+	if json.Unmarshal([]byte(refusal.Body), &status) != nil || status.Details == nil {
+		return false
+	}
+	for _, cause := range status.Details.Causes {
+		if cause.Field == "spec.documentRevisionRef.name" && cause.Type == metav1.CauseTypeFieldValueInvalid {
+			return true
+		}
+	}
+	return false
 }
 
 // expects reports whether the revision asks for subject's kind to accept it.

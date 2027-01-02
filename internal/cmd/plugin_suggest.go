@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"go.datum.net/datumctl/internal/client"
 	"go.datum.net/datumctl/internal/plugindispatch"
 	"go.datum.net/datumctl/internal/pluginstore"
+	"go.datum.net/datumctl/internal/prompt"
 	datumversion "go.datum.net/datumctl/internal/version"
 )
 
@@ -51,11 +51,11 @@ func suggestAndInstallPlugin(cmd *cobra.Command, name, pluginsDir string, origin
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "\nWould you like to install it now? [y/N] ")
 
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		return nil
+	line, readErr := prompt.ReadLine(cmd.Context(), os.Stdin)
+	if readErr != nil && cmd.Context().Err() != nil {
+		return readErr
 	}
-	if !strings.EqualFold(strings.TrimSpace(scanner.Text()), "y") {
+	if !strings.EqualFold(strings.TrimSpace(line), "y") {
 		return nil
 	}
 

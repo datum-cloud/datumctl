@@ -93,6 +93,45 @@ func SessionOverride() (string, SessionOverrideSource) {
 	return sessionOverride.name, sessionOverride.source
 }
 
+// SuggestCommand returns "datumctl <args>" for a message telling the person
+// what to run next. When this process runs as an overriding session, the
+// command names that session, so it doesn't run as the stored active one.
+func SuggestCommand(args string) string {
+	name, _ := SessionOverride()
+	if name == "" {
+		return "datumctl " + args
+	}
+	return "datumctl --session " + shellQuote(name) + " " + args
+}
+
+// SuggestUseContext returns the quoted commands that switch to the
+// organization's context. 'ctx use' works on the stored active session and
+// rejects --session, so under an override that session has to be switched to
+// first.
+func SuggestUseContext(organization string) string {
+	use := "'datumctl ctx use " + organization + "'"
+	if name, _ := SessionOverride(); name != "" {
+		return "'datumctl auth switch " + shellQuote(name) + "' and then " + use
+	}
+	return use
+}
+
+func shellQuote(name string) string {
+	if strings.ContainsFunc(name, needsShellQuote) {
+		return "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
+	}
+	return name
+}
+
+func needsShellQuote(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		return false
+	default:
+		return !strings.ContainsRune("@._+-:/=%", r)
+	}
+}
+
 // HasSessionOverride reports whether this process runs as an overriding
 // session: a validated --session, an already-resolved DATUM_SESSION, or a
 // DATUM_SESSION still pending resolution. Callers that only need to know

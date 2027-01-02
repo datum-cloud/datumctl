@@ -124,7 +124,7 @@ func (a *API) RespondToInvitation(ctx context.Context, inv Invitation, accept bo
 	if err := a.do(ctx, http.MethodPatch, u, "application/merge-patch+json", patch, nil); err != nil {
 		var se *StatusError
 		if errors.As(err, &se) {
-			return fmt.Errorf("%s", se.apiMessage())
+			return fmt.Errorf("%s", se.APIMessage())
 		}
 		return err
 	}

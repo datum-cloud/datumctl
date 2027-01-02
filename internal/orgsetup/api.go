@@ -65,9 +65,9 @@ func (e *StatusError) Error() string {
 	return msg
 }
 
-// apiMessage returns the message field of a Kubernetes Status body, or the
+// APIMessage returns the message field of a Kubernetes Status body, or the
 // raw body.
-func (e *StatusError) apiMessage() string {
+func (e *StatusError) APIMessage() string {
 	var status struct {
 		Message string `json:"message"`
 	}

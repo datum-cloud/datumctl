@@ -42,10 +42,14 @@ commands directly.
   periodic emails with updates. Show the person both links, tell them about
   the emails, and ask before each create. Don't reuse an earlier answer.
   If the account is under review or suspended, tell the person and stop.
-- If create organization warns that the agreement isn't recorded, the
-  organization already exists, so don't create it again. Run the
-  `datumctl terms accept --organization <org> --accept-terms` command it
-  prints. The person has already agreed.
+- If create organization warns that the agreement isn't recorded, it still
+  exits 0 unless interrupted. The organization already exists, so don't create
+  it again. Run the `datumctl terms accept` command it prints. The terms may
+  have changed since the person agreed, so show them the text it prints and
+  ask, then run it again with `--accept-terms`.
+- Never retry create organization blindly: each run makes another one. If it
+  says it doesn't know whether the organization was created, look for it with
+  `datumctl get organizations` first.
 
 ## Safe starting points
 

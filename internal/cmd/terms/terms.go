@@ -3,8 +3,8 @@
 package terms
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -12,16 +12,19 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/kubectl/pkg/util/templates"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	customerrors "go.datum.net/datumctl/internal/errors"
 	"go.datum.net/datumctl/internal/orgsetup"
 	"go.datum.net/datumctl/internal/picker"
+	"go.datum.net/datumctl/internal/prompt"
 )
 
 // api is what the command needs; tests swap in a fake.
 type api interface {
-	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
-	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	ReadAgreement(ctx context.Context, docs orgsetup.Documents) (orgsetup.Agreement, error)
+	NeedsPrivacyAcknowledgement(ctx context.Context, agreement orgsetup.Agreement, fallback bool) (bool, error)
+	RecordUserTermsAcceptance(ctx context.Context, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error)
 }
 
 var newAPI = func(ctx context.Context) (api, error) {
@@ -58,6 +61,11 @@ func acceptCommand() *cobra.Command {
 			command when it couldn't record the organization's agreement, or
 			to respond to a new version of either document.
 
+			It records only the versions in effect when it asks you, or when
+			the command starts if you pass --accept-terms. If a newer version
+			takes effect before your answer is recorded, nothing is recorded
+			for that document, and the command says how to respond to it.
+
 			In a terminal datumctl links to the documents and asks. Elsewhere
 			pass --accept-terms. Agents must show the person the links and ask
 			before passing it.`),
@@ -84,43 +92,55 @@ func acceptCommand() *cobra.Command {
 func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut io.Writer, interactive bool) error {
 	// The Terms bind an organization, so without one there's only the Privacy
 	// Policy to ask about.
-	docs := orgsetup.Documents{Terms: o.organization != "", Privacy: true}
+	agreement, err := a.ReadAgreement(ctx, orgsetup.Documents{Terms: o.organization != "", Privacy: true})
+	if err != nil {
+		return cannotCheck(err)
+	}
 	if !o.acceptTerms {
 		if o.organization != "" {
 			// The person is here for the organization's agreement, so don't
 			// ask again about a Privacy Policy they've acknowledged.
-			var err error
-			if docs.Privacy, err = a.NeedsPrivacyAcknowledgement(ctx, true); err != nil {
-				return customerrors.WrapUserErrorWithHint("Nothing recorded: we couldn't check which terms you need to agree to.", "Try again in a moment.", err)
+			if agreement.Privacy, err = a.NeedsPrivacyAcknowledgement(ctx, agreement, true); err != nil {
+				return cannotCheck(err)
 			}
 		}
 		if !interactive {
 			return customerrors.NewUserErrorWithHint(
 				"Recording your response to Datum's terms needs your confirmation.",
-				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+				orgsetup.TermsText(agreement.Documents)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
-		fmt.Fprintf(errOut, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
-		line, _ := bufio.NewReader(in).ReadString('\n')
+		fmt.Fprintf(errOut, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(agreement.Documents))
+		line, err := prompt.ReadLine(ctx, in)
+		if err != nil && ctx.Err() != nil {
+			return err
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			return customerrors.NewUserError("Nothing recorded: you didn't agree.")
 		}
 	}
 
-	recorded, err := a.RecordUserTermsAcceptance(ctx, docs)
-	if err != nil {
+	// A document that changed since the person was asked doesn't stop the
+	// others from being recorded.
+	var changed []string
+	recorded, err := a.RecordUserTermsAcceptance(ctx, agreement)
+	if userChanged := (*orgsetup.TermsChangedError)(nil); errors.As(err, &userChanged) {
+		changed = append(changed, userChanged.Documents...)
+	} else if err != nil {
 		return customerrors.WrapUserErrorWithHint("We couldn't record your response to Datum's terms.", "Try again in a moment.", err)
 	}
 	if o.organization != "" {
-		forOrg, err := a.RecordOrganizationTermsAcceptance(ctx, o.organization, docs)
+		forOrg, err := a.RecordOrganizationTermsAcceptance(ctx, o.organization, agreement)
 		recorded = append(recorded, forOrg...)
-		if err != nil {
+		if orgChanged := (*orgsetup.TermsChangedError)(nil); errors.As(err, &orgChanged) {
+			changed = append(changed, orgChanged.Documents...)
+		} else if err != nil {
 			return customerrors.WrapUserErrorWithHint(
 				fmt.Sprintf("We couldn't record that you agreed to the terms on behalf of %s.", o.organization),
-				"You need to own the organization, and your access to it must be set up. Check with 'datumctl get organizations "+o.organization+"', then try again.", err)
+				"You need to own the organization, and your access to it must be set up. Check with '"+datumconfig.SuggestCommand("get organizations "+o.organization)+"', then try again.", err)
 		}
 	}
 
-	if len(recorded) == 0 {
+	if len(recorded) == 0 && len(changed) == 0 {
 		fmt.Fprintln(out, "There's nothing to record: no terms need accepting right now.")
 		return nil
 	}
@@ -131,7 +151,20 @@ func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut
 		}
 		fmt.Fprintf(out, "✓ Recorded that %s %s the %s.\n", who(r.Subject), verb, r.Document)
 	}
+	if len(changed) > 0 {
+		again := "terms accept"
+		if o.organization != "" {
+			again += " --organization " + o.organization
+		}
+		err := &orgsetup.TermsChangedError{Documents: changed}
+		return customerrors.WrapUserErrorWithHint(fmt.Sprintf("Not recorded: %v.", err),
+			fmt.Sprintf("Run '%s' to be asked about it.", datumconfig.SuggestCommand(again)), err)
+	}
 	return nil
+}
+
+func cannotCheck(err error) error {
+	return customerrors.WrapUserErrorWithHint("Nothing recorded: we couldn't check which terms you need to agree to.", "Try again in a moment.", err)
 }
 
 func who(subject string) string {

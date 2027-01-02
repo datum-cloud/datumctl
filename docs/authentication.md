@@ -179,7 +179,15 @@ if the account is under review or suspended.
 with `--organization` that you agree to the Terms of Service on behalf of an
 organization you own. If `datumctl create organization` warns that your
 agreement isn't recorded, the organization already exists: run the
-`datumctl terms accept` command it prints rather than creating it again.
+`datumctl terms accept` command it prints rather than creating it again. That
+command asks you about the version in effect when you run it. Scripts must not
+add `--accept-terms` to it unless the person has seen that version and agreed.
+The create command still exits 0 then, unless you interrupt it.
+
+datumctl records only the versions in effect when it asks you, or when the
+command starts if you pass `--accept-terms`. If a newer version takes effect
+before your answer is recorded, datumctl records nothing for that document and
+prints the command that asks you about it.
 
 Onboarding is checked **per organization**, based on your active context or
 `--organization` / `--project` flags. User-scoped discovery commands such as

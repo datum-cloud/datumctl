@@ -10,6 +10,7 @@ import (
 
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
 
+	"go.datum.net/datumctl/internal/datumconfig"
 	"go.datum.net/datumctl/internal/orgsetup"
 )
 
@@ -20,6 +21,7 @@ type fakeAPI struct {
 	// account is the account check's state; nil means approved.
 	account  *orgsetup.AccountState
 	termsErr error
+	readErr  error
 	// acknowledged means the person has acknowledged the current Privacy
 	// Policy; otherwise no revision is in effect.
 	acknowledged bool
@@ -67,12 +69,17 @@ func (f *fakeAPI) WaitForRoles(context.Context, string, time.Duration, time.Dura
 	return f.rolesErr
 }
 
-func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, fallback bool) (bool, error) {
+func (f *fakeAPI) ReadAgreement(_ context.Context, docs orgsetup.Documents) (orgsetup.Agreement, error) {
+	f.calls = append(f.calls, "read")
+	return orgsetup.Agreement{Documents: docs}, f.readErr
+}
+
+func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, _ orgsetup.Agreement, fallback bool) (bool, error) {
 	return !f.acknowledged && fallback, nil
 }
 
-func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
-	f.privacy = append(f.privacy, docs.Privacy)
+func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, agreement orgsetup.Agreement) ([]orgsetup.Acceptance, error) {
+	f.privacy = append(f.privacy, agreement.Privacy)
 	f.calls = append(f.calls, "terms")
 	f.termsFor = append(f.termsFor, "me")
 	return nil, f.termsErr
@@ -120,7 +127,7 @@ func TestAcceptFirstOrganization(t *testing.T) {
 	if err := r.accept(t.Context(), "org-b"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(a.calls, ",") != "terms,accept" || strings.Join(a.responded, ",") != "accept:inv-1" {
+	if strings.Join(a.calls, ",") != "read,terms,accept" || strings.Join(a.responded, ",") != "accept:inv-1" {
 		t.Errorf("calls %v, responded %v", a.calls, a.responded)
 	}
 	if !strings.Contains(out.String(), "Joined Team B (org-b)") || !strings.Contains(out.String(), "datumctl ctx use org-b") {
@@ -194,7 +201,7 @@ func TestAcceptStopsUnlessAccountApproved(t *testing.T) {
 			if err := r.accept(t.Context(), "org-b"); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v", err)
 			}
-			if len(a.calls) != 0 {
+			if len(a.termsFor) != 0 || len(a.responded) != 0 {
 				t.Fatalf("calls %v: joined or recorded terms for an account that isn't approved", a.calls)
 			}
 		})
@@ -209,5 +216,61 @@ func TestAcceptStopsWhenTermsNotRecorded(t *testing.T) {
 	}
 	if len(a.responded) != 0 {
 		t.Fatal("joined without recording the terms")
+	}
+}
+
+func TestPrintedCommandsKeepSession(t *testing.T) {
+	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
+	t.Cleanup(datumconfig.ClearSessionOverride)
+	const session = "datumctl --session sam@acme.example@api.datum.net "
+
+	var list bytes.Buffer
+	if err := runList(t.Context(), &fakeAPI{invs: []orgsetup.Invitation{teamB}}, &list, ""); err != nil {
+		t.Fatal(err)
+	}
+	ready, readyOut, _ := newResponder(&fakeAPI{invs: []orgsetup.Invitation{teamB}}, "", false, true)
+	if err := ready.accept(t.Context(), "org-b"); err != nil {
+		t.Fatal(err)
+	}
+	waiting, waitingOut, _ := newResponder(&fakeAPI{invs: []orgsetup.Invitation{teamB}, rolesErr: orgsetup.ErrRolesTimeout}, "", false, true)
+	if err := waiting.accept(t.Context(), "org-b"); err != nil {
+		t.Fatal(err)
+	}
+	missing, _, _ := newResponder(&fakeAPI{}, "", false, true)
+	notFound := missing.accept(t.Context(), "org-b")
+	if notFound == nil {
+		t.Fatal("expected an error")
+	}
+
+	for _, tt := range []struct{ got, want string }{
+		{list.String(), session + "invitations accept"},
+		{list.String(), session + "invitations decline"},
+		{readyOut.String(), "'datumctl auth switch sam@acme.example@api.datum.net' and then 'datumctl ctx use org-b'"},
+		{waitingOut.String(), session + "get organizations org-b"},
+		{notFound.Error(), session + "invitations'"},
+	} {
+		if !strings.Contains(tt.got, tt.want) {
+			t.Errorf("got %q, want it to contain %q", tt.got, tt.want)
+		}
+	}
+}
+
+func TestAcceptStopsWhenPrivacyPolicyChanged(t *testing.T) {
+	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, termsErr: &orgsetup.TermsChangedError{Documents: []string{"Privacy Policy"}}}
+	r, _, _ := newResponder(a, "y\n", true, false)
+	err := r.accept(t.Context(), "org-b")
+	if err == nil || len(a.responded) != 0 || !strings.Contains(err.Error(), "Not joined: a new version of the Privacy Policy took effect") ||
+		!strings.Contains(err.Error(), "'datumctl terms accept'") {
+		t.Fatalf("err %v, responded %v", err, a.responded)
+	}
+}
+
+func TestAcceptStopsWhenTermsUnread(t *testing.T) {
+	for _, acceptTerms := range []bool{true, false} {
+		a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, readErr: errors.New("boom")}
+		r, _, _ := newResponder(a, "y\n", true, acceptTerms)
+		if err := r.accept(t.Context(), "org-b"); err == nil || !strings.Contains(err.Error(), "Not joined") || len(a.responded) != 0 {
+			t.Errorf("acceptTerms=%v: err %v, responded %v", acceptTerms, err, a.responded)
+		}
 	}
 }
