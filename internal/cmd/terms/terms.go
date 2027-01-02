@@ -1,5 +1,5 @@
 // Package terms implements `datumctl terms`: record that you agree to Datum's
-// Terms of Service and Privacy Policy.
+// Terms of Service and acknowledge its Privacy Policy.
 package terms
 
 import (
@@ -19,8 +19,9 @@ import (
 
 // api is what the command needs; tests swap in a fake.
 type api interface {
-	RecordUserTermsAcceptance(ctx context.Context) ([]orgsetup.Acceptance, error)
-	RecordOrganizationTermsAcceptance(ctx context.Context, organization string) ([]orgsetup.Acceptance, error)
+	NeedsPrivacyAcknowledgement(ctx context.Context, fallback bool) (bool, error)
+	RecordUserTermsAcceptance(ctx context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
+	RecordOrganizationTermsAcceptance(ctx context.Context, organization string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error)
 }
 
 var newAPI = func(ctx context.Context) (api, error) {
@@ -31,7 +32,7 @@ var newAPI = func(ctx context.Context) (api, error) {
 func Command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "terms",
-		Short: "Agree to Datum's Terms of Service and Privacy Policy",
+		Short: "Respond to Datum's Terms of Service and Privacy Policy",
 		Args:  cobra.NoArgs,
 	}
 	cmd.AddCommand(acceptCommand())
@@ -47,21 +48,22 @@ func acceptCommand() *cobra.Command {
 	o := acceptOptions{}
 	cmd := &cobra.Command{
 		Use:   "accept",
-		Short: "Record that you agree to Datum's Terms of Service and Privacy Policy",
+		Short: "Acknowledge the Privacy Policy, or agree to the Terms of Service for an organization",
 		Long: templates.LongDesc(`
-			Record that you agree to Datum's Terms of Service and Privacy
-			Policy, for yourself and, with --organization, on behalf of an
-			organization you own.
+			Record that you acknowledge Datum's Privacy Policy and, with
+			--organization, that you agree to Datum's Terms of Service on
+			behalf of an organization you own.
 
 			'datumctl create organization' records this for you. Use this
 			command when it couldn't record the organization's agreement, or
-			to agree to a new version of the terms.
+			to respond to a new version of either document.
 
-			In a terminal datumctl shows the terms and asks. Elsewhere pass
-			--accept-terms. Agents must show the person the terms and ask
+			In a terminal datumctl links to the documents and asks. Elsewhere
+			pass --accept-terms. Agents must show the person the links and ask
 			before passing it.`),
 		Example: templates.Examples(`
-			# Agree for yourself and for an organization you own
+			# Acknowledge the Privacy Policy, and agree to the Terms of Service
+			# for an organization you own
 			datumctl terms accept --organization org-abc12`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -74,31 +76,42 @@ func acceptCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.organization, "organization", "", "Also agree on behalf of this organization, which you must own")
 	cmd.Flags().BoolVar(&o.acceptTerms, "accept-terms", false,
-		"Agree to Datum's Terms of Service and Privacy Policy. Agents: only after showing the person "+
+		"Acknowledge Datum's Privacy Policy, agree to periodic emails with updates and, with --organization, agree to its Terms of Service. Agents: only after showing the person "+
 			orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
 	return cmd
 }
 
 func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut io.Writer, interactive bool) error {
+	// The Terms bind an organization, so without one there's only the Privacy
+	// Policy to ask about.
+	docs := orgsetup.Documents{Terms: o.organization != "", Privacy: true}
 	if !o.acceptTerms {
+		if o.organization != "" {
+			// The person is here for the organization's agreement, so don't
+			// ask again about a Privacy Policy they've acknowledged.
+			var err error
+			if docs.Privacy, err = a.NeedsPrivacyAcknowledgement(ctx, true); err != nil {
+				return customerrors.WrapUserErrorWithHint("Nothing recorded: we couldn't check which terms you need to agree to.", "Try again in a moment.", err)
+			}
+		}
 		if !interactive {
 			return customerrors.NewUserErrorWithHint(
-				"Agreeing to Datum's terms needs your confirmation.",
-				orgsetup.TermsText+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+				"Recording your response to Datum's terms needs your confirmation.",
+				orgsetup.TermsText(docs)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
 		}
-		fmt.Fprintf(errOut, "\n%s\n\nAgree? [y/N] ", orgsetup.TermsText)
+		fmt.Fprintf(errOut, "\n%s\n\nAgree and continue? [y/N] ", orgsetup.TermsText(docs))
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			return customerrors.NewUserError("Nothing recorded: you didn't agree.")
 		}
 	}
 
-	recorded, err := a.RecordUserTermsAcceptance(ctx)
+	recorded, err := a.RecordUserTermsAcceptance(ctx, docs)
 	if err != nil {
-		return customerrors.WrapUserErrorWithHint("We couldn't record that you agreed to the terms.", "Try again in a moment.", err)
+		return customerrors.WrapUserErrorWithHint("We couldn't record your response to Datum's terms.", "Try again in a moment.", err)
 	}
 	if o.organization != "" {
-		forOrg, err := a.RecordOrganizationTermsAcceptance(ctx, o.organization)
+		forOrg, err := a.RecordOrganizationTermsAcceptance(ctx, o.organization, docs)
 		recorded = append(recorded, forOrg...)
 		if err != nil {
 			return customerrors.WrapUserErrorWithHint(
@@ -112,7 +125,11 @@ func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut
 		return nil
 	}
 	for _, r := range recorded {
-		fmt.Fprintf(out, "✓ Recorded that %s agreed to the %s.\n", who(r.Subject), r.Document)
+		verb := "agreed to"
+		if r.Acknowledged {
+			verb = "acknowledged"
+		}
+		fmt.Fprintf(out, "✓ Recorded that %s %s the %s.\n", who(r.Subject), verb, r.Document)
 	}
 	return nil
 }

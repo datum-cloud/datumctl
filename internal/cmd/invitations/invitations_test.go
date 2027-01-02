@@ -20,10 +20,14 @@ type fakeAPI struct {
 	// account is the account check's state; nil means approved.
 	account  *orgsetup.AccountState
 	termsErr error
+	// acknowledged means the person has acknowledged the current Privacy
+	// Policy; otherwise no revision is in effect.
+	acknowledged bool
 
 	calls     []string
 	responded []string
 	termsFor  []string
+	privacy   []bool
 }
 
 func init() {
@@ -63,7 +67,12 @@ func (f *fakeAPI) WaitForRoles(context.Context, string, time.Duration, time.Dura
 	return f.rolesErr
 }
 
-func (f *fakeAPI) RecordUserTermsAcceptance(context.Context) ([]orgsetup.Acceptance, error) {
+func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, fallback bool) (bool, error) {
+	return !f.acknowledged && fallback, nil
+}
+
+func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
+	f.privacy = append(f.privacy, docs.Privacy)
 	f.calls = append(f.calls, "terms")
 	f.termsFor = append(f.termsFor, "me")
 	return nil, f.termsErr
@@ -125,8 +134,20 @@ func TestAcceptInteractive(t *testing.T) {
 	if err := r.accept(t.Context(), "inv-1"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText) || len(a.responded) != 1 {
+	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(orgsetup.Documents{Terms: true, Privacy: true})) || len(a.responded) != 1 {
 		t.Errorf("stderr %q, responded %v", errOut.String(), a.responded)
+	}
+}
+
+func TestAcceptLeavesOutAcknowledgedPrivacyPolicy(t *testing.T) {
+	a := &fakeAPI{invs: []orgsetup.Invitation{teamB}, acknowledged: true}
+	r, _, errOut := newResponder(a, "yes\n", true, false)
+	if err := r.accept(t.Context(), "inv-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errOut.String(), orgsetup.JoinTermsText(orgsetup.Documents{Terms: true})) || strings.Contains(errOut.String(), "Privacy Policy") ||
+		len(a.privacy) != 1 || a.privacy[0] {
+		t.Errorf("stderr %q, privacy %v", errOut.String(), a.privacy)
 	}
 }
 

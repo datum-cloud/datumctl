@@ -11,16 +11,24 @@ import (
 )
 
 type fakeAPI struct {
-	orgErr   error
-	recorded []string
+	orgErr       error
+	acknowledged bool
+	recorded     []string
 }
 
-func (f *fakeAPI) RecordUserTermsAcceptance(context.Context) ([]orgsetup.Acceptance, error) {
+func (f *fakeAPI) NeedsPrivacyAcknowledgement(_ context.Context, fallback bool) (bool, error) {
+	return !f.acknowledged && fallback, nil
+}
+
+func (f *fakeAPI) RecordUserTermsAcceptance(_ context.Context, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
+	if !docs.Privacy {
+		return nil, nil
+	}
 	f.recorded = append(f.recorded, "me")
-	return []orgsetup.Acceptance{{Document: "Privacy Policy", Subject: "User/12345"}}, nil
+	return []orgsetup.Acceptance{{Document: "Privacy Policy", Subject: "User/12345", Acknowledged: true}}, nil
 }
 
-func (f *fakeAPI) RecordOrganizationTermsAcceptance(_ context.Context, org string) ([]orgsetup.Acceptance, error) {
+func (f *fakeAPI) RecordOrganizationTermsAcceptance(_ context.Context, org string, docs orgsetup.Documents) ([]orgsetup.Acceptance, error) {
 	f.recorded = append(f.recorded, org)
 	if f.orgErr != nil {
 		return nil, f.orgErr
@@ -36,8 +44,9 @@ func TestAcceptNeedsAgreement(t *testing.T) {
 		t.Fatalf("err %v, recorded %v", err, a.recorded)
 	}
 
+	// Without an organization the Terms aren't recorded, so don't ask about them.
 	err = acceptOptions{}.run(t.Context(), a, strings.NewReader("n\n"), &out, &errOut, true)
-	if err == nil || len(a.recorded) != 0 || !strings.Contains(errOut.String(), orgsetup.TermsText) {
+	if err == nil || len(a.recorded) != 0 || !strings.Contains(errOut.String(), orgsetup.TermsText(orgsetup.Documents{Privacy: true})) || strings.Contains(errOut.String(), "Terms of Service") {
 		t.Fatalf("err %v, recorded %v, stderr %q", err, a.recorded, errOut.String())
 	}
 }
@@ -49,9 +58,20 @@ func TestAcceptForOrganization(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Join(a.recorded, ",") != "me,org-abc12" ||
-		!strings.Contains(out.String(), "you agreed to the Privacy Policy") ||
+		!strings.Contains(out.String(), "you acknowledged the Privacy Policy") ||
 		!strings.Contains(out.String(), "org-abc12 agreed to the Terms of Service") {
 		t.Errorf("recorded %v, out %q", a.recorded, out.String())
+	}
+}
+
+func TestAcceptForOrganizationLeavesOutAcknowledgedPrivacyPolicy(t *testing.T) {
+	a := &fakeAPI{acknowledged: true}
+	var errOut bytes.Buffer
+	if err := (acceptOptions{organization: "org-abc12"}).run(t.Context(), a, strings.NewReader("y\n"), &bytes.Buffer{}, &errOut, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(a.recorded, ",") != "org-abc12" || !strings.Contains(errOut.String(), orgsetup.TermsText(orgsetup.Documents{Terms: true})) {
+		t.Errorf("recorded %v, stderr %q", a.recorded, errOut.String())
 	}
 }
 
