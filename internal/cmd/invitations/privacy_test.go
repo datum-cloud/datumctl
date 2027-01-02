@@ -30,6 +30,8 @@ type miloAgreements struct {
 	// drops the connection if it's lostReply.
 	failPath string
 	fail     int
+	// noDocuments serves an empty document list, as before any are published.
+	noDocuments bool
 
 	lists    int
 	recorded []string
@@ -45,6 +47,8 @@ func (m *miloAgreements) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case path == "documents" && m.noDocuments:
+		fmt.Fprint(w, `{"items":[]}`)
 	case path == "documents":
 		if m.next != "" && m.lists == m.nextAfter {
 			m.privacy = m.next
@@ -171,10 +175,10 @@ func TestAcceptAsksOnlyAboutPrivacyPolicy(t *testing.T) {
 	}
 }
 
-// TestAcceptWhenAgreementsUnreadable covers joining another organization, which
-// needed no agreements before. Only an API that isn't served, or has no Privacy
-// Policy in effect, lets someone join without an answer. A refused or failed
-// read never counts as an acknowledgement.
+// TestAcceptWhenAgreementsUnreadable covers joining a second or later
+// organization. Only an API that isn't served, or has no Privacy Policy in
+// effect, lets someone join without an answer. A refused or failed read never
+// counts as an acknowledgement.
 func TestAcceptWhenAgreementsUnreadable(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -184,6 +188,8 @@ func TestAcceptWhenAgreementsUnreadable(t *testing.T) {
 	}{
 		{name: "not served", milo: miloAgreements{failPath: "documents", fail: http.StatusNotFound}, wantJoined: true},
 		{name: "not served, with the flag", milo: miloAgreements{failPath: "documents", fail: http.StatusNotFound}, acceptTerms: true, wantJoined: true},
+		{name: "no documents", milo: miloAgreements{noDocuments: true}, wantJoined: true},
+		{name: "no documents, with the flag", milo: miloAgreements{noDocuments: true}, acceptTerms: true, wantJoined: true},
 		{name: "none in effect", wantJoined: true},
 		{name: "none in effect, with the flag", acceptTerms: true, wantJoined: true},
 		{name: "documents refused", milo: miloAgreements{privacy: "v1", failPath: "documents", fail: http.StatusForbidden}},
