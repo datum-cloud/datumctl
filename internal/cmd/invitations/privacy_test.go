@@ -151,7 +151,7 @@ func TestAcceptAsksOnlyAboutPrivacyPolicy(t *testing.T) {
 			if tt.wantErr == needsFlag && (!strings.Contains(shown, orgsetup.JoinText()) || !strings.Contains(shown, "--accept-terms")) {
 				t.Errorf("refusal = %q", shown)
 			}
-			if tt.wantErr == changed && !strings.Contains(shown, "Run 'datumctl invitations accept org-b' to be asked about the new version.") {
+			if tt.wantErr == changed && !strings.Contains(shown, "To be asked about the new version, run:\n  datumctl invitations accept org-b") {
 				t.Errorf("hint = %q", shown)
 			}
 		})

@@ -3,6 +3,7 @@ package datumconfig
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,29 +219,63 @@ func TestOverrideContextNeedsOverride(t *testing.T) {
 func TestSuggestCommand(t *testing.T) {
 	t.Cleanup(ClearSessionOverride)
 	for _, tt := range []struct {
-		session string
-		source  SessionOverrideSource
-		want    string
+		session      string
+		source       SessionOverrideSource
+		organization string
+		want, wantIn string // want is SuggestCommand's result, wantIn SuggestUseContext's
 	}{
-		{"", "", "datumctl get organizations"},
-		{"alex+ci@acme.example@api.datum.net", SessionOverrideFromFlag, "datumctl --session alex+ci@acme.example@api.datum.net get organizations"},
-		{"alex@acme.example@api.datum.net", SessionOverrideFromEnv, "datumctl --session alex@acme.example@api.datum.net get organizations"},
-		{"o'neil@acme.example@api.datum.net", SessionOverrideFromFlag, `datumctl --session 'o'\''neil@acme.example@api.datum.net' get organizations`},
+		{"", "", "org-abc12", "datumctl get organizations org-abc12", "datumctl ctx use org-abc12"},
+		{"", "", "my org", "datumctl get organizations 'my org'", "datumctl ctx use 'my org'"},
+		{"alex+ci@acme.example@api.datum.net", SessionOverrideFromFlag, "org-abc12",
+			"datumctl --session alex+ci@acme.example@api.datum.net get organizations org-abc12",
+			"datumctl auth switch alex+ci@acme.example@api.datum.net\n  datumctl ctx use org-abc12"},
+		{"alex@acme.example@api.datum.net", SessionOverrideFromEnv, "org-abc12",
+			"datumctl --session alex@acme.example@api.datum.net get organizations org-abc12",
+			"datumctl auth switch alex@acme.example@api.datum.net\n  datumctl ctx use org-abc12"},
+		{"o'neil@acme.example", SessionOverrideFromFlag, "org-abc12",
+			`datumctl --session 'o'\''neil@acme.example' get organizations org-abc12`,
+			"datumctl auth switch 'o'\\''neil@acme.example'\n  datumctl ctx use org-abc12"},
 	} {
 		SetSessionOverride(tt.session, tt.source)
-		if got := SuggestCommand("get organizations"); got != tt.want {
+		if got := SuggestCommand("get", "organizations", tt.organization); got != tt.want {
 			t.Errorf("session %q:\n got %s\nwant %s", tt.session, got, tt.want)
+		}
+		if got := SuggestUseContext(tt.organization); got != tt.wantIn {
+			t.Errorf("session %q:\n got %s\nwant %s", tt.session, got, tt.wantIn)
 		}
 	}
 }
 
-func TestSuggestUseContext(t *testing.T) {
-	t.Cleanup(ClearSessionOverride)
-	if got, want := SuggestUseContext("org-abc12"), "'datumctl ctx use org-abc12'"; got != want {
-		t.Errorf("got %s, want %s", got, want)
+// TestSuggestedCommandsInShell pastes the commands into a real shell, where
+// datumctl prints each argument it gets.
+func TestSuggestedCommandsInShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh to run the commands in")
 	}
-	SetSessionOverride("alex@acme.example@api.datum.net", SessionOverrideFromFlag)
-	if got, want := SuggestUseContext("org-abc12"), "'datumctl auth switch alex@acme.example@api.datum.net' and then 'datumctl ctx use org-abc12'"; got != want {
-		t.Errorf("got %s, want %s", got, want)
+	t.Cleanup(ClearSessionOverride)
+	run := func(command string) string {
+		t.Helper()
+		out, err := exec.Command(sh, "-c", "datumctl() { printf '[%s]' \"$@\"; echo; }\n"+command).CombinedOutput()
+		if err != nil {
+			t.Errorf("%s: %v\n%s", command, err, out)
+		}
+		return string(out)
+	}
+	for _, arg := range []string{
+		"alex@acme.example@api.datum.net", "o'neil@acme.example", "two words", "$(echo injected)", "`echo injected`",
+		"a; echo injected", "a && echo injected", "$HOME", "~", "*", "a\nb", `back\slash`, `"quoted"`, "#comment", "''",
+	} {
+		SetSessionOverride(arg, SessionOverrideFromFlag)
+		if got, want := run(SuggestCommand("get", "organizations", arg)), "[--session]["+arg+"][get][organizations]["+arg+"]\n"; got != want {
+			t.Errorf("SuggestCommand with %q:\n got %s\nwant %s", arg, got, want)
+		}
+		if got, want := run(SuggestUseContext(arg)), "[auth][switch]["+arg+"]\n[ctx][use]["+arg+"]\n"; got != want {
+			t.Errorf("SuggestUseContext with %q:\n got %s\nwant %s", arg, got, want)
+		}
+	}
+	ClearSessionOverride()
+	if got, want := run(SuggestCommand("get", "organizations", "")), "[get][organizations][]\n"; got != want {
+		t.Errorf("empty argument: got %s, want %s", got, want)
 	}
 }

@@ -242,7 +242,7 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 			if errors.As(err, &changed) {
 				return customerrors.WrapUserErrorWithHint(
 					fmt.Sprintf("No organization created: %v.", changed),
-					fmt.Sprintf("Run '%s' to be asked about the new version, then run this again.", datumconfig.SuggestCommand("terms accept")), err)
+					fmt.Sprintf("To be asked about the new version, run:\n  %s\nThen run this again.", datumconfig.SuggestCommand("terms", "accept")), err)
 			}
 			return customerrors.WrapUserErrorWithHint(
 				"No organization created: we couldn't record your response to Datum's terms.",
@@ -261,9 +261,9 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 			}
 		}
 		message := fmt.Sprintf("We don't know if organization %q was created, because %s", displayName, reason)
-		hint := fmt.Sprintf("Before you create it again, look for it with '%s', or you may end up with two.\nIf it's there, finish with '%s'.",
-			datumconfig.SuggestCommand("get organizations"),
-			datumconfig.SuggestCommand("terms accept --organization <organization>"))
+		hint := fmt.Sprintf("Before you create it again, look for it, or you may end up with two:\n  %s\nIf it's there, finish with its ID:\n  %s",
+			datumconfig.SuggestCommand("get", "organizations"),
+			datumconfig.SuggestCommand("terms", "accept", "--organization", "ORGANIZATION"))
 		if ctx.Err() != nil {
 			// An interrupt exits with only "Aborted.", so say it here.
 			fmt.Fprintf(streams.ErrOut, "\nWarning: %s\n%s\n", message, hint)
@@ -299,22 +299,22 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 	// than leave the person to create a second one.
 	// The command leaves out --accept-terms, so the person is asked about
 	// whichever version is in effect when they run it.
-	finish := datumconfig.SuggestCommand("terms accept --organization " + orgID)
+	finish := datumconfig.SuggestCommand("terms", "accept", "--organization", orgID)
 	// The organization belongs to the session that created it.
-	inspect := datumconfig.SuggestCommand("get organizations " + orgID)
+	inspect := datumconfig.SuggestCommand("get", "organizations", orgID)
 	switch {
 	case errors.Is(rolesErr, orgsetup.ErrRolesTimeout):
-		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but your agreement to the Terms of Service isn't recorded for it yet, because your access isn't ready.\nTo finish, wait a minute and run '%s'.\n", displayName, orgID, finish)
+		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but your agreement to the Terms of Service isn't recorded for it yet, because your access isn't ready.\nTo finish, wait a minute and run:\n  %s\n", displayName, orgID, finish)
 	case rolesErr != nil:
-		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but setup stopped before your agreement to the Terms of Service was recorded for it.\nTo finish, run '%s'.\n", displayName, orgID, finish)
+		fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but setup stopped before your agreement to the Terms of Service was recorded for it.\nTo finish, run:\n  %s\n", displayName, orgID, finish)
 		return rolesErr
 	default:
 		_, err := api.RecordOrganizationTermsAcceptance(ctx, orgID, agreement)
 		var changed *orgsetup.TermsChangedError
 		if errors.As(err, &changed) {
-			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but %v. Your agreement isn't recorded for the organization yet.\nTo finish, run '%s', which asks about the new version.\n", displayName, orgID, changed, finish)
+			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but %v. Your agreement isn't recorded for the organization yet.\nTo be asked about the new version and finish, run:\n  %s\n", displayName, orgID, changed, finish)
 		} else if err != nil {
-			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run '%s'.\n", displayName, orgID, err, finish)
+			fmt.Fprintf(streams.ErrOut, "Warning: %s (%s) was created, but we couldn't record your agreement to the Terms of Service for it: %v\nTo finish, run:\n  %s\n", displayName, orgID, err, finish)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -327,12 +327,12 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 
 	fmt.Fprintf(streams.Out, "✓ Created organization %s (%s).\n", displayName, orgID)
 	if rolesErr != nil {
-		fmt.Fprintf(streams.Out, "Your access is still being set up. Check in a minute with '%s'.\n", inspect)
+		fmt.Fprintf(streams.Out, "Your access is still being set up. Check in a minute with:\n  %s\n", inspect)
 		return nil
 	}
 	result, err := check(ctx, orgID, displayName)
 	if err != nil {
-		fmt.Fprintf(streams.Out, "Check whether it's ready with '%s'.\n", inspect)
+		fmt.Fprintf(streams.Out, "Check whether it's ready with:\n  %s\n", inspect)
 		return nil
 	}
 	fmt.Fprintln(streams.Out, nextStep(result))
@@ -359,9 +359,9 @@ func confirmTerms(ctx context.Context, in io.Reader, out io.Writer, docs orgsetu
 func nextStep(r onboarding.Result) string {
 	switch {
 	case r.State == onboarding.Complete:
-		return fmt.Sprintf("It's ready. Switch to it with %s.", datumconfig.SuggestUseContext(r.OrgID))
+		return fmt.Sprintf("It's ready. Switch to it with:\n  %s", datumconfig.SuggestUseContext(r.OrgID))
 	case r.Reason == resourcemanagerv1alpha1.OrganizationOnboardingCompleteReasonBillingAccountMissing:
-		return fmt.Sprintf("Its billing account isn't ready yet. Check again with '%s', or finish setup in the portal: %s", datumconfig.SuggestCommand("get organizations "+r.OrgID), r.ActionURL)
+		return fmt.Sprintf("Its billing account isn't ready yet. Check again with:\n  %s\nOr finish setup in the portal: %s", datumconfig.SuggestCommand("get", "organizations", r.OrgID), r.ActionURL)
 	case r.Reason == resourcemanagerv1alpha1.OrganizationOnboardingCompleteReasonPaymentMethodNotReady:
 		return fmt.Sprintf("Next, add a payment method in the portal: %s", r.ActionURL)
 	default:

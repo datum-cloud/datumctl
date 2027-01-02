@@ -136,7 +136,7 @@ func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut
 		} else if err != nil {
 			return customerrors.WrapUserErrorWithHint(
 				fmt.Sprintf("We couldn't record that you agreed to the terms on behalf of %s.", o.organization),
-				"You need to own the organization, and your access to it must be set up. Check with '"+datumconfig.SuggestCommand("get organizations "+o.organization)+"', then try again.", err)
+				"You need to own the organization, and your access to it must be set up. Check with:\n  "+datumconfig.SuggestCommand("get", "organizations", o.organization)+"\nThen try again.", err)
 		}
 	}
 
@@ -152,13 +152,13 @@ func (o acceptOptions) run(ctx context.Context, a api, in io.Reader, out, errOut
 		fmt.Fprintf(out, "✓ Recorded that %s %s the %s.\n", who(r.Subject), verb, r.Document)
 	}
 	if len(changed) > 0 {
-		again := "terms accept"
+		again := []string{"terms", "accept"}
 		if o.organization != "" {
-			again += " --organization " + o.organization
+			again = append(again, "--organization", o.organization)
 		}
 		err := &orgsetup.TermsChangedError{Documents: changed}
 		return customerrors.WrapUserErrorWithHint(fmt.Sprintf("Not recorded: %v.", err),
-			fmt.Sprintf("Run '%s' to be asked about it.", datumconfig.SuggestCommand(again)), err)
+			fmt.Sprintf("To be asked about it, run:\n  %s", datumconfig.SuggestCommand(again...)), err)
 	}
 	return nil
 }

@@ -390,7 +390,7 @@ func TestCreateOrganizationTermsRetryHint(t *testing.T) {
 }
 
 func TestCreateOrganizationFinishCommandKeepsSession(t *testing.T) {
-	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
+	datumconfig.SetSessionOverride("o'neil; $(id)@acme.example", datumconfig.SessionOverrideFromFlag)
 	t.Cleanup(datumconfig.ClearSessionOverride)
 	for name, api := range map[string]*fakeOrgAPI{
 		"failed":      {createdName: "org-abc12", orgTermsErr: errors.New("boom")},
@@ -401,7 +401,7 @@ func TestCreateOrganizationFinishCommandKeepsSession(t *testing.T) {
 		o.acceptTerms = true
 		s, _, errOut := streams("")
 		_ = o.run(t.Context(), api, readyCheck("Ready"), "", s, false)
-		if want := "datumctl --session sam@acme.example@api.datum.net terms accept --organization org-abc12"; !strings.Contains(errOut.String(), want) {
+		if want := "\n  datumctl --session " + `'o'\''neil; $(id)@acme.example'` + " terms accept --organization org-abc12\n"; !strings.Contains(errOut.String(), want) {
 			t.Errorf("%s: stderr %q, want %q", name, errOut.String(), want)
 		}
 	}
@@ -415,8 +415,17 @@ func TestCreateOrganizationOutcomeUnknown(t *testing.T) {
 		o.acceptTerms = true
 		s, _, _ := streams("")
 		err := o.run(t.Context(), &fakeOrgAPI{createErr: unknown}, readyCheck("Ready"), "", s, false)
-		if err == nil || !strings.Contains(err.Error(), "We don't know if organization") || !strings.Contains(err.Error(), "datumctl get organizations") {
-			t.Fatalf("err = %v", err)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		for _, want := range []string{
+			"We don't know if organization",
+			"\n  datumctl get organizations\n",
+			"\n  datumctl terms accept --organization ORGANIZATION",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to contain %q", err, want)
+			}
 		}
 	})
 	t.Run("server error without a message", func(t *testing.T) {
@@ -483,7 +492,7 @@ func TestNextStepKeepsSession(t *testing.T) {
 	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
 	t.Cleanup(datumconfig.ClearSessionOverride)
 	got := nextStep(onboarding.Result{State: onboarding.Complete, OrgID: "org-abc12"})
-	if want := "'datumctl auth switch sam@acme.example@api.datum.net' and then 'datumctl ctx use org-abc12'"; !strings.Contains(got, want) {
+	if want := "\n  datumctl auth switch sam@acme.example@api.datum.net\n  datumctl ctx use org-abc12"; !strings.HasSuffix(got, want) {
 		t.Errorf("got %q, want it to contain %q", got, want)
 	}
 }
@@ -512,7 +521,7 @@ func TestCreateOrganizationTermsChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(errOut.String(), "a new version of the Terms of Service took effect") ||
-		!strings.Contains(errOut.String(), "'datumctl terms accept --organization org-abc12'") {
+		!strings.Contains(errOut.String(), "\n  datumctl terms accept --organization org-abc12\n") {
 		t.Errorf("stderr %q", errOut.String())
 	}
 }
@@ -522,7 +531,7 @@ func TestCreateOrganizationPrivacyPolicyChanged(t *testing.T) {
 	s, _, _ := streams("y\n")
 	err := completeOptions().run(t.Context(), api, readyCheck("Ready"), "", s, true)
 	if err == nil || len(api.created) != 0 || !strings.Contains(err.Error(), "No organization created: a new version of the Privacy Policy took effect") ||
-		!strings.Contains(err.Error(), "'datumctl terms accept'") {
+		!strings.Contains(err.Error(), "\n  datumctl terms accept\n") {
 		t.Fatalf("err %v, created %v", err, api.created)
 	}
 }
