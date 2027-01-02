@@ -16,6 +16,8 @@ import (
 	"go.datum.net/datumctl/internal/orgsetup"
 )
 
+const lostReply = -1
+
 // miloAgreements serves the agreements API. Both documents ask for a User's
 // acceptance, so recording the Terms for someone joining would show up here.
 type miloAgreements struct {
@@ -24,6 +26,10 @@ type miloAgreements struct {
 	// next takes effect once the document list has been read this often.
 	next      string
 	nextAfter int
+	// fail answers reads whose path starts with failPath with this status, or
+	// drops the connection if it's lostReply.
+	failPath string
+	fail     int
 
 	lists    int
 	recorded []string
@@ -31,6 +37,13 @@ type miloAgreements struct {
 
 func (m *miloAgreements) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, path, _ := strings.Cut(r.URL.Path, "/agreements.miloapis.com/v1alpha1/")
+	if m.fail != 0 && r.Method == http.MethodGet && strings.HasPrefix(path, m.failPath) {
+		if m.fail == lostReply {
+			panic(http.ErrAbortHandler)
+		}
+		http.Error(w, `{"kind":"Status","message":"failed"}`, m.fail)
+		return
+	}
 	switch {
 	case path == "documents":
 		if m.next != "" && m.lists == m.nextAfter {
@@ -153,6 +166,60 @@ func TestAcceptAsksOnlyAboutPrivacyPolicy(t *testing.T) {
 			}
 			if tt.wantErr == changed && !strings.Contains(shown, "To be asked about the new version, run:\n  datumctl invitations accept org-b") {
 				t.Errorf("hint = %q", shown)
+			}
+		})
+	}
+}
+
+// TestAcceptWhenAgreementsUnreadable covers joining another organization, which
+// needed no agreements before. Only an API that isn't served, or has no Privacy
+// Policy in effect, lets someone join without an answer. A refused or failed
+// read never counts as an acknowledgement.
+func TestAcceptWhenAgreementsUnreadable(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		milo        miloAgreements
+		acceptTerms bool
+		wantJoined  bool
+	}{
+		{name: "not served", milo: miloAgreements{failPath: "documents", fail: http.StatusNotFound}, wantJoined: true},
+		{name: "not served, with the flag", milo: miloAgreements{failPath: "documents", fail: http.StatusNotFound}, acceptTerms: true, wantJoined: true},
+		{name: "none in effect", wantJoined: true},
+		{name: "none in effect, with the flag", acceptTerms: true, wantJoined: true},
+		{name: "documents refused", milo: miloAgreements{privacy: "v1", failPath: "documents", fail: http.StatusForbidden}},
+		{name: "documents refused, with the flag", milo: miloAgreements{privacy: "v1", failPath: "documents", fail: http.StatusForbidden}, acceptTerms: true},
+		{name: "documents server error", milo: miloAgreements{privacy: "v1", failPath: "documents", fail: http.StatusInternalServerError}},
+		{name: "documents timeout", milo: miloAgreements{privacy: "v1", failPath: "documents", fail: http.StatusGatewayTimeout}},
+		{name: "documents reply lost", milo: miloAgreements{privacy: "v1", failPath: "documents", fail: lostReply}},
+		{name: "revision refused", milo: miloAgreements{privacy: "v1", failPath: "documentrevisions/", fail: http.StatusForbidden}},
+		{name: "revision server error", milo: miloAgreements{privacy: "v1", failPath: "documentrevisions/", fail: http.StatusInternalServerError}},
+		{name: "acceptance refused", milo: miloAgreements{privacy: "v1", failPath: "documentacceptances/", fail: http.StatusForbidden}},
+		{name: "acceptance server error", milo: miloAgreements{privacy: "v1", failPath: "documentacceptances/", fail: http.StatusInternalServerError}},
+		{name: "acceptance reply lost", milo: miloAgreements{privacy: "v1", failPath: "documentacceptances/", fail: lostReply}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			milo := tt.milo
+			srv := httptest.NewServer(&milo)
+			defer srv.Close()
+			fake := &fakeAPI{
+				invs:        []orgsetup.Invitation{teamB},
+				memberships: []resourcemanagerv1alpha1.OrganizationMembership{{}},
+			}
+			r, _, _ := newResponder(fake, "", false, tt.acceptTerms)
+			r.api = agreementsAPI{fake, &orgsetup.API{Server: srv.URL, UserID: "alex", HTTP: srv.Client()}}
+
+			err := r.accept(t.Context(), "org-b")
+			if tt.wantJoined && err != nil {
+				t.Errorf("err = %v", err)
+			}
+			if !tt.wantJoined && (err == nil || !strings.Contains(err.Error(), "Not joined: we couldn't check whether you've acknowledged Datum's Privacy Policy")) {
+				t.Errorf("err = %v", err)
+			}
+			if joined := len(fake.responded) == 1; joined != tt.wantJoined {
+				t.Errorf("joined = %v", joined)
+			}
+			if len(milo.recorded) != 0 {
+				t.Errorf("recorded %v", milo.recorded)
 			}
 		})
 	}
