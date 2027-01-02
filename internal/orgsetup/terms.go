@@ -70,17 +70,11 @@ func TermsText(docs Documents) string {
 	}
 }
 
-// JoinTermsText is the sentence a person answers when they join their first
-// organization. It names the Terms of Service because the portal's join page
-// does. While the Terms ask only for an organization's acceptance, nothing is
-// stored about them for someone joining: an owner accepts for the organization.
-func JoinTermsText(docs Documents) string {
-	if !docs.Privacy {
-		return fmt.Sprintf("By joining, you agree to Datum's Terms of Service (%s).", TermsOfServiceURL)
-	}
-	return fmt.Sprintf(
-		"By joining, you agree to Datum's Terms of Service (%s) and acknowledge its Privacy Policy (%s).",
-		TermsOfServiceURL, PrivacyPolicyURL)
+// JoinText is the sentence a person answers when they join an organization. It
+// leaves out the Terms of Service: the organization's owner already agreed to
+// them.
+func JoinText() string {
+	return fmt.Sprintf("By joining, you acknowledge Datum's Privacy Policy (%s).", PrivacyPolicyURL)
 }
 
 // countryAnnotation is where the portal saves the person's country on their

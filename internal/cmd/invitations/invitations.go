@@ -115,14 +115,31 @@ func respondCommand(accept bool) *cobra.Command {
 	if accept {
 		use, short = "accept ORGANIZATION", "Join an organization you're invited to"
 	}
+	long := short + `.
+
+			ORGANIZATION is the organization's ID from 'datumctl invitations', or
+			the invitation's name.`
+	if accept {
+		long += `
+
+			Joining means acknowledging Datum's Privacy Policy, unless you
+			already have. In a terminal datumctl links to it and asks. Elsewhere
+			pass --accept-terms. Agents must show the person the link and ask
+			before passing it.
+
+			You aren't asked about Datum's Terms of Service: the organization's
+			owner agrees to those.
+
+			datumctl records only the version in effect when it asks you, or
+			when the command starts if you pass --accept-terms. If a newer
+			version takes effect before your answer is recorded, you don't join,
+			and the command says how to respond to it.`
+	}
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
-		Long: templates.LongDesc(short + `.
-
-			ORGANIZATION is the organization's ID from 'datumctl invitations', or
-			the invitation's name.`),
-		Args: cobra.ExactArgs(1),
+		Long:  templates.LongDesc(long),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := newAPI(cmd.Context())
 			if err != nil {
@@ -138,8 +155,8 @@ func respondCommand(accept bool) *cobra.Command {
 	}
 	if accept {
 		cmd.Flags().BoolVar(&acceptTerms, "accept-terms", false,
-			"Agree to Datum's Terms of Service and acknowledge its Privacy Policy, needed to join your first organization. Agents: only after showing the person "+
-				orgsetup.TermsOfServiceURL+" and "+orgsetup.PrivacyPolicyURL+" and asking")
+			"Acknowledge Datum's Privacy Policy, needed to join unless you already have. Agents: only after showing the person "+
+				orgsetup.PrivacyPolicyURL+" and asking")
 	}
 	return cmd
 }
@@ -216,10 +233,12 @@ func (r responder) find(ctx context.Context, email, ref string) (orgsetup.Invita
 }
 
 func (r responder) accept(ctx context.Context, ref string) error {
-	// --accept-terms covers the documents as they are when the command
-	// starts: the account check can take minutes. If reading them fails, say so
-	// only after that check, because an account that can't go on matters more.
-	docs := orgsetup.Documents{Terms: true, Privacy: true}
+	// Someone joining is asked only about the Privacy Policy: the
+	// organization's owner agreed to the Terms of Service. --accept-terms covers
+	// the policy as it is when the command starts: the account check can take
+	// minutes. If reading it fails, say so only after that check, because an
+	// account that can't go on matters more.
+	docs := orgsetup.Documents{Privacy: true}
 	var agreement orgsetup.Agreement
 	var agreementErr error
 	if r.acceptTerms {
@@ -237,51 +256,48 @@ func (r responder) accept(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	memberships, err := r.api.Memberships(ctx)
-	if err != nil {
-		return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
-	}
-	// As in the portal, joining your first organization means agreeing to
-	// the terms. The Privacy Policy is left out for someone who has already
-	// acknowledged it.
-	firstOrg := len(memberships) == 0
-	if firstOrg && !r.acceptTerms {
+	if !r.acceptTerms {
+		memberships, err := r.api.Memberships(ctx)
+		if err != nil {
+			return customerrors.WrapUserErrorWithHint("We couldn't list your organizations.", "Try again in a moment.", err)
+		}
 		agreement, agreementErr = r.api.ReadAgreement(ctx, docs)
 		if agreementErr == nil {
-			agreement.Privacy, agreementErr = r.api.NeedsPrivacyAcknowledgement(ctx, agreement, true)
+			// As when creating one: before a Privacy Policy revision is in
+			// effect nothing records who has seen it, so ask with the first
+			// organization only.
+			agreement.Privacy, agreementErr = r.api.NeedsPrivacyAcknowledgement(ctx, agreement, len(memberships) == 0)
 		}
 	}
 	if agreementErr != nil {
-		return customerrors.WrapUserErrorWithHint("Not joined: we couldn't check which terms you need to agree to.",
+		return customerrors.WrapUserErrorWithHint("Not joined: we couldn't check whether you've acknowledged Datum's Privacy Policy.",
 			"Try again in a moment.", agreementErr)
 	}
-	if firstOrg && !r.acceptTerms {
+	if agreement.Privacy && !r.acceptTerms {
 		if !r.interactive {
 			return customerrors.NewUserErrorWithHint(
-				"Joining your first organization means agreeing to Datum's terms.",
-				orgsetup.JoinTermsText(agreement.Documents)+"\nRun this again with --accept-terms once you agree. Agents: show the person this text and ask first.")
+				"Joining an organization means acknowledging Datum's Privacy Policy.",
+				orgsetup.JoinText()+"\nRun this again with --accept-terms once you acknowledge it. Agents: show the person this text and ask first.")
 		}
-		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinTermsText(agreement.Documents), inv.OrganizationName)
+		fmt.Fprintf(r.errOut, "\n%s\n\nJoin %s? [y/N] ", orgsetup.JoinText(), inv.OrganizationName)
 		line, err := prompt.ReadLine(ctx, r.in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
-			return customerrors.NewUserError("Not joined: you need to agree to the terms first.")
+			return customerrors.NewUserError("Not joined: you need to acknowledge the Privacy Policy first.")
 		}
 	}
 
-	if firstOrg || r.acceptTerms {
-		// Record the agreement before joining: once they're a member,
-		// joining never asks again. The person agrees for themselves
-		// only, since they don't own the organization they're joining.
+	if agreement.Privacy {
+		// Record it before joining, so that nobody joins without it.
 		if _, err := r.api.RecordUserTermsAcceptance(ctx, agreement); err != nil {
 			var changed *orgsetup.TermsChangedError
 			if errors.As(err, &changed) {
 				return customerrors.WrapUserErrorWithHint(fmt.Sprintf("Not joined: %v.", changed),
-					fmt.Sprintf("Run '%s' to be asked about the new version, then run this again.", datumconfig.SuggestCommand("terms accept")), err)
+					fmt.Sprintf("Run '%s' to be asked about the new version.", datumconfig.SuggestCommand("invitations accept "+ref)), err)
 			}
-			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't record your response to Datum's terms.",
+			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't record that you acknowledged Datum's Privacy Policy.",
 				"Try again in a moment.", err)
 		}
 	}

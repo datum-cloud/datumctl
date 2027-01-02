@@ -125,8 +125,7 @@ func TestTermsText(t *testing.T) {
 		"create":                       {TermsText(Documents{Terms: true, Privacy: true}), "By continuing, you agree to Datum's Terms of Service (https://datum.net/terms-of-service), acknowledge its Privacy Policy (https://datum.net/privacy-policy), and agree to receive periodic emails with updates."},
 		"create, privacy acknowledged": {TermsText(Documents{Terms: true}), "By continuing, you agree to Datum's Terms of Service (https://datum.net/terms-of-service), and to receive periodic emails with updates."},
 		"privacy only":                 {TermsText(Documents{Privacy: true}), "By continuing, you acknowledge Datum's Privacy Policy (https://datum.net/privacy-policy), and agree to receive periodic emails with updates."},
-		"join":                         {JoinTermsText(Documents{Terms: true, Privacy: true}), "By joining, you agree to Datum's Terms of Service (https://datum.net/terms-of-service) and acknowledge its Privacy Policy (https://datum.net/privacy-policy)."},
-		"join, privacy acknowledged":   {JoinTermsText(Documents{Terms: true}), "By joining, you agree to Datum's Terms of Service (https://datum.net/terms-of-service)."},
+		"join":                         {JoinText(), "By joining, you acknowledge Datum's Privacy Policy (https://datum.net/privacy-policy)."},
 	} {
 		if tt.got != tt.want {
 			t.Errorf("%s:\n got %q\nwant %q", name, tt.got, tt.want)

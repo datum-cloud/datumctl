@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -47,10 +48,25 @@ func TestReadLineInterrupted(t *testing.T) {
 	}
 }
 
+// answeredContext reports an interrupt only once the answer has been read too,
+// so that ReadLine finds both ready.
+type answeredContext struct{ context.Context }
+
+func (c answeredContext) Done() <-chan struct{} {
+	synctest.Wait()
+	return c.Context.Done()
+}
+
+// TestReadLineInterruptWinsOverAnswer repeats the call because Go picks at
+// random when both are ready.
 func TestReadLineInterruptWinsOverAnswer(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if line, err := ReadLine(ctx, strings.NewReader("y\n")); line != "" || !errors.Is(err, context.Canceled) {
-		t.Fatalf("got %q, %v", line, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for i := range 100 {
+			if line, err := ReadLine(answeredContext{ctx}, strings.NewReader("y\n")); line != "" || !errors.Is(err, context.Canceled) {
+				t.Fatalf("call %d: got %q, %v", i+1, line, err)
+			}
+		}
+	})
 }
