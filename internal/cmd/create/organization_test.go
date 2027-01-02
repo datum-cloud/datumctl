@@ -420,7 +420,10 @@ func TestCreateOrganizationOutcomeUnknown(t *testing.T) {
 		}
 		for _, want := range []string{
 			"We don't know if organization",
+			"Don't create it again until you know",
 			"\n  datumctl get organizations\n",
+			"If it isn't listed, that doesn't prove it wasn't created",
+			"Wait at least 90 seconds",
 			"\n  datumctl terms accept --organization ORGANIZATION",
 		} {
 			if !strings.Contains(err.Error(), want) {

@@ -261,8 +261,14 @@ func (o *organizationOptions) run(ctx context.Context, api organizationAPI, chec
 			}
 		}
 		message := fmt.Sprintf("We don't know if organization %q was created, because %s", displayName, reason)
-		hint := fmt.Sprintf("Before you create it again, look for it, or you may end up with two:\n  %s\nIf it's there, finish with its ID:\n  %s",
-			datumconfig.SuggestCommand("get", "organizations"),
+		// The list shows memberships, and Milo adds the owner's only after it
+		// has stored the organization.
+		hint := fmt.Sprintf("Don't create it again until you know, or you may end up with two. Look for it with:\n  %s\n"+
+			"If it isn't listed, that doesn't prove it wasn't created: it's listed only once you've been added to it. "+
+			"Wait at least %d seconds, as long as datumctl waits for access to a new organization, and look again. "+
+			"If it still isn't listed, check with support@datum.net before you create it again.\n"+
+			"If it's listed, finish with its ID:\n  %s",
+			datumconfig.SuggestCommand("get", "organizations"), int(rolesTimeout.Seconds()),
 			datumconfig.SuggestCommand("terms", "accept", "--organization", "ORGANIZATION"))
 		if ctx.Err() != nil {
 			// An interrupt exits with only "Aborted.", so say it here.

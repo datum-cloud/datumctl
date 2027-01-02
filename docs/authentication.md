@@ -189,6 +189,12 @@ command asks you about the version in effect when you run it. Scripts must not
 add `--accept-terms` to it unless the person has seen that version and agreed.
 The create command still exits 0 then, unless you interrupt it.
 
+If `datumctl create organization` says it doesn't know whether the organization
+was created, don't create it again until you know, or you may end up with two.
+`datumctl get organizations` lists it only once you've been added to it. If it
+isn't listed, wait at least 90 seconds and look again. If it still isn't listed,
+check with support@datum.net.
+
 datumctl records only the versions in effect when it asks you, or when the
 command starts if you pass `--accept-terms`. If a newer version takes effect
 before your answer is recorded, datumctl records nothing for that document and

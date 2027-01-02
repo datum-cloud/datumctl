@@ -52,7 +52,10 @@ commands directly.
   ask, then run it again with `--accept-terms`.
 - Never retry create organization blindly: each run makes another one. If it
   says it doesn't know whether the organization was created, look for it with
-  `datumctl get organizations` first.
+  `datumctl get organizations`. If it isn't listed, that doesn't prove it wasn't
+  created: wait at least 90 seconds and look again. If it still isn't listed,
+  tell the person and let them check with support@datum.net. Don't create it
+  again until they know.
 
 ## Safe starting points
 
