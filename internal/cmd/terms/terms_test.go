@@ -107,7 +107,7 @@ func TestAcceptWhenDocumentChanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
 			err := (acceptOptions{organization: "org-abc12"}).run(t.Context(), tt.api, strings.NewReader("y\n"), &out, &bytes.Buffer{}, true)
-			if err == nil || !strings.Contains(err.Error(), tt.wantInMessage) || !strings.Contains(err.Error(), "'datumctl terms accept --organization org-abc12'") {
+			if err == nil || !strings.Contains(err.Error(), tt.wantInMessage) || !strings.Contains(err.Error(), "\n  datumctl terms accept --organization org-abc12") {
 				t.Errorf("err = %v", err)
 			}
 			if !strings.Contains(out.String(), tt.wantOut) || strings.Count(out.String(), "Recorded") != 1 {

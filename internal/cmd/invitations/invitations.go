@@ -185,9 +185,9 @@ func runList(ctx context.Context, a api, out io.Writer, output string) error {
 	for _, inv := range invs {
 		fmt.Fprintf(out, "  %s\n", inv.Describe())
 	}
-	fmt.Fprintf(out, "\nJoin one with '%s', or decline it with '%s'.\n",
-		datumconfig.SuggestCommand("invitations accept <organization>"),
-		datumconfig.SuggestCommand("invitations decline <organization>"))
+	fmt.Fprintf(out, "\nJoin one with:\n  %s\nOr decline it with:\n  %s\n",
+		datumconfig.SuggestCommand("invitations", "accept", "ORGANIZATION"),
+		datumconfig.SuggestCommand("invitations", "decline", "ORGANIZATION"))
 	return nil
 }
 
@@ -227,7 +227,7 @@ func (r responder) find(ctx context.Context, email, ref string) (orgsetup.Invita
 	if !ok {
 		return orgsetup.Invitation{}, customerrors.NewUserErrorWithHint(
 			fmt.Sprintf("You have no pending invitation to %q.", ref),
-			"Run '"+datumconfig.SuggestCommand("invitations")+"' to see what you can join.")
+			"See what you can join with:\n  "+datumconfig.SuggestCommand("invitations"))
 	}
 	return inv, nil
 }
@@ -295,7 +295,7 @@ func (r responder) accept(ctx context.Context, ref string) error {
 			var changed *orgsetup.TermsChangedError
 			if errors.As(err, &changed) {
 				return customerrors.WrapUserErrorWithHint(fmt.Sprintf("Not joined: %v.", changed),
-					fmt.Sprintf("Run '%s' to be asked about the new version.", datumconfig.SuggestCommand("invitations accept "+ref)), err)
+					fmt.Sprintf("To be asked about the new version, run:\n  %s", datumconfig.SuggestCommand("invitations", "accept", ref)), err)
 			}
 			return customerrors.WrapUserErrorWithHint("Not joined: we couldn't record that you acknowledged Datum's Privacy Policy.",
 				"Try again in a moment.", err)
@@ -310,13 +310,13 @@ func (r responder) accept(ctx context.Context, ref string) error {
 	err = r.api.WaitForRoles(ctx, inv.Organization, rolesTimeout, rolesInterval)
 	switch {
 	case errors.Is(err, orgsetup.ErrRolesTimeout):
-		fmt.Fprintf(r.out, "✓ Joined %s (%s). Your access is still being set up; check in a minute with '%s'.\n",
-			inv.OrganizationName, inv.Organization, datumconfig.SuggestCommand("get organizations "+inv.Organization))
+		fmt.Fprintf(r.out, "✓ Joined %s (%s). Your access is still being set up; check in a minute with:\n  %s\n",
+			inv.OrganizationName, inv.Organization, datumconfig.SuggestCommand("get", "organizations", inv.Organization))
 		return nil
 	case err != nil:
 		return err
 	}
-	fmt.Fprintf(r.out, "✓ Joined %s (%s). Switch to it with %s.\n", inv.OrganizationName, inv.Organization, datumconfig.SuggestUseContext(inv.Organization))
+	fmt.Fprintf(r.out, "✓ Joined %s (%s). Switch to it with:\n  %s\n", inv.OrganizationName, inv.Organization, datumconfig.SuggestUseContext(inv.Organization))
 	return nil
 }
 

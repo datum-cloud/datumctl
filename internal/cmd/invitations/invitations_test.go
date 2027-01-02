@@ -181,9 +181,11 @@ func TestAcceptStopsWhenTermsNotRecorded(t *testing.T) {
 }
 
 func TestPrintedCommandsKeepSession(t *testing.T) {
-	datumconfig.SetSessionOverride("sam@acme.example@api.datum.net", datumconfig.SessionOverrideFromFlag)
+	datumconfig.SetSessionOverride("o'neil; $(id)@acme.example", datumconfig.SessionOverrideFromFlag)
 	t.Cleanup(datumconfig.ClearSessionOverride)
-	const session = "datumctl --session sam@acme.example@api.datum.net "
+	// Each command is on a line of its own, without quotes around it.
+	const quoted = `'o'\''neil; $(id)@acme.example'`
+	const session = "\n  datumctl --session " + quoted + " "
 
 	var list bytes.Buffer
 	if err := runList(t.Context(), &fakeAPI{invs: []orgsetup.Invitation{teamB}}, &list, ""); err != nil {
@@ -204,11 +206,11 @@ func TestPrintedCommandsKeepSession(t *testing.T) {
 	}
 
 	for _, tt := range []struct{ got, want string }{
-		{list.String(), session + "invitations accept"},
-		{list.String(), session + "invitations decline"},
-		{readyOut.String(), "'datumctl auth switch sam@acme.example@api.datum.net' and then 'datumctl ctx use org-b'"},
-		{waitingOut.String(), session + "get organizations org-b"},
-		{notFound.Error(), session + "invitations'"},
+		{list.String(), session + "invitations accept ORGANIZATION\n"},
+		{list.String(), session + "invitations decline ORGANIZATION\n"},
+		{readyOut.String(), "\n  datumctl auth switch " + quoted + "\n  datumctl ctx use org-b\n"},
+		{waitingOut.String(), session + "get organizations org-b\n"},
+		{notFound.Error() + "\n", session + "invitations\n"},
 	} {
 		if !strings.Contains(tt.got, tt.want) {
 			t.Errorf("got %q, want it to contain %q", tt.got, tt.want)

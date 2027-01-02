@@ -93,34 +93,48 @@ func SessionOverride() (string, SessionOverrideSource) {
 	return sessionOverride.name, sessionOverride.source
 }
 
-// SuggestCommand returns "datumctl <args>" for a message telling the person
-// what to run next. When this process runs as an overriding session, the
-// command names that session, so it doesn't run as the stored active one.
-func SuggestCommand(args string) string {
-	name, _ := SessionOverride()
-	if name == "" {
-		return "datumctl " + args
+// SuggestCommand returns the datumctl command line for args, for a message
+// telling the person what to run next. When this process runs as an overriding
+// session, the command names that session, so it doesn't run as the stored
+// active one.
+//
+// Arguments are quoted where a shell needs it, so the result is ready to paste.
+// Print it on a line of its own: quotes around it would end at the first quote
+// inside it, and leave the rest to the shell.
+func SuggestCommand(args ...string) string {
+	if name, _ := SessionOverride(); name != "" {
+		args = append([]string{"--session", name}, args...)
 	}
-	return "datumctl --session " + shellQuote(name) + " " + args
+	return commandLine(args...)
 }
 
-// SuggestUseContext returns the quoted commands that switch to the
-// organization's context. 'ctx use' works on the stored active session and
-// rejects --session, so under an override that session has to be switched to
-// first.
+// SuggestUseContext returns the command that switches to the organization's
+// context. Print it as SuggestCommand says, indented by two spaces. 'ctx use'
+// works on the stored active session and rejects --session, so under an
+// override the command that switches to that session comes first, on its own
+// line: Windows PowerShell 5.1 has no "&&".
 func SuggestUseContext(organization string) string {
-	use := "'datumctl ctx use " + organization + "'"
+	use := commandLine("ctx", "use", organization)
 	if name, _ := SessionOverride(); name != "" {
-		return "'datumctl auth switch " + shellQuote(name) + "' and then " + use
+		return commandLine("auth", "switch", name) + "\n  " + use
 	}
 	return use
 }
 
-func shellQuote(name string) string {
-	if strings.ContainsFunc(name, needsShellQuote) {
-		return "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
+func commandLine(args ...string) string {
+	words := []string{"datumctl"}
+	for _, arg := range args {
+		words = append(words, shellQuote(arg))
 	}
-	return name
+	return strings.Join(words, " ")
+}
+
+// shellQuote quotes arg for a POSIX shell if it needs it.
+func shellQuote(arg string) string {
+	if arg == "" || strings.ContainsFunc(arg, needsShellQuote) {
+		return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return arg
 }
 
 func needsShellQuote(r rune) bool {
@@ -128,7 +142,7 @@ func needsShellQuote(r rune) bool {
 	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		return false
 	default:
-		return !strings.ContainsRune("@._+-:/=%", r)
+		return !strings.ContainsRune("@._+-:/%", r)
 	}
 }
 
